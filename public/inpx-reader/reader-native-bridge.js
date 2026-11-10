@@ -60,6 +60,15 @@
     refreshEinkScreen() {
       return postNative('refreshEinkScreen', {});
     },
+    getM7EinkSettings() {
+      return postNative('getM7EinkSettings', {});
+    },
+    setM7EinkMode(mode) {
+      return postNative('setM7EinkMode', { mode: Number(mode) });
+    },
+    openWifiSettings() {
+      return postNative('openWifiSettings', {});
+    },
     getBatteryState() {
       return postNative('getBatteryState', {});
     },

@@ -30,6 +30,8 @@ export interface NativeDeviceInfo {
   onyxStatus?: string;
   onyxError?: string;
   writeSettings?: boolean;
+  /** M7 (rk356x/Haoqing): per-app e-ink refresh settings provider is reachable. */
+  m7EinkSettings?: boolean;
 }
 
 export interface FrontLightState {
@@ -63,6 +65,13 @@ interface ReaderNativePlugin {
   setLightSwipe(options: { enabled: boolean }): Promise<{ active: boolean; supported: boolean }>;
   setVolumeKeysCapture(options: { enabled: boolean }): Promise<{ enabled: boolean }>;
   refreshEinkScreen(): Promise<{ ok: boolean; supported: boolean; error?: string }>;
+  /** M7 sticky-immersive: legacy SYSTEM_UI_FLAG_FULLSCREEN|HIDE_NAVIGATION|IMMERSIVE_STICKY so the ROM auto re-hides the status bar after the shade re-shows it. */
+  setStickyImmersive(options: { enabled: boolean }): Promise<{ ok: boolean; enabled: boolean }>;
+  getM7EinkSettings(): Promise<{ supported: boolean; a2On?: boolean; gray256On?: boolean; error?: string }>;
+  /** M7 per-app refresh mode: -1 off (system default), 12 A2, 256 gray; applies on our next window focus. */
+  setM7EinkMode(options: { mode: number }): Promise<{ ok: boolean; supported: boolean; a2On?: boolean; gray256On?: boolean; error?: string }>;
+  /** M7 «Wi‑Fi Settings» page (Wi‑Fi/BT/Airplane/VPN toggles) via the vendor action com.haoqing.action.wireless_SETTINGS. */
+  openWifiSettings(): Promise<{ ok: boolean; error?: string }>;
   getBatteryState(): Promise<{ level: number; charging: boolean }>;
   getNetworkTransport(): Promise<{ transport: 'wifi' | 'cellular' | 'other' | 'none' }>;
   getBluetoothEnabled(): Promise<{ enabled: boolean }>;
@@ -128,6 +137,9 @@ export const READER_NATIVE_BRIDGE_METHODS = [
   'setWarmth',
   'setLightSwipe',
   'refreshEinkScreen',
+  'getM7EinkSettings',
+  'setM7EinkMode',
+  'openWifiSettings',
   'getBatteryState',
   'getNetworkTransport',
   'getBluetoothEnabled',

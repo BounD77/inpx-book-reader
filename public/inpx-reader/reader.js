@@ -167,10 +167,19 @@ import { collapse, isMalformedLocationCfi } from '/foliate/epubcfi.js';
   let wakeLock = null;
   /** false после __READER_TEARDOWN__ — иначе release() снова запрашивает lock у уже мёртвой сессии. */
   let readerSessionAlive = true;
+  /** Экран нужен включённым только для ТTS (Android гасит речь невидимой вкладки) и
+      автоперелистывания (таймер не должен «застрять» на погасшем экране). При обычном
+      чтении lock НЕ держим — тогда работает штатный таймаут сна ОС (на M7 — 10 мин).
+      Раньше lock запрашивался на каждый тап и не освобождался (release→ре-запрос),
+      из-за чего окно держало KEEP_SCREEN_ON и книга не уходила в сон никогда. */
+  function readerNeedsScreenOn() {
+    return (ttsChainActive && !ttsPausedByUser) || autoFlipArmed;
+  }
   async function acquireReaderWakeLock() {
     if (!readerSessionAlive) return;
     if (!('wakeLock' in navigator)) return;
     if (wakeLock) return;
+    if (!readerNeedsScreenOn()) return;
     try {
       wakeLock = await navigator.wakeLock.request('screen');
       wakeLock.addEventListener('release', () => {
@@ -759,6 +768,68 @@ import { collapse, isMalformedLocationCfi } from '/foliate/epubcfi.js';
     addGroup(rt('reader.fontGoogle'), Object.entries(GOOGLE_FONTS));
     if (!(cur in fontMap)) S.font = defaults.font;
     sel.value = S.font;
+  }
+
+  /* Нижняя строка быстрого меню: выбор шрифта (inline-список, как rs-selectx,
+     но для плитки) и высота строки (степпер). Плитка — свой элемент, не трогает
+     штатный <select id="rs-font-family"> в настройках, только синхронизирует его. */
+  let rqFontListOpen = false;
+  function rqFontChipLabel() {
+    const def = SYSTEM_FONTS[S.font] || GOOGLE_FONTS[S.font];
+    return def ? def.label : '';
+  }
+  function renderRqFontChip() {
+    const val = $('rq-font-family-val');
+    if (val) val.textContent = rqFontChipLabel();
+  }
+  function closeRqFontList() {
+    const list = $('rq-font-family-list');
+    const btn = $('rq-font-family-btn');
+    if (!list) return;
+    list.hidden = true;
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+    rqFontListOpen = false;
+  }
+  function openRqFontList() {
+    const list = $('rq-font-family-list');
+    const btn = $('rq-font-family-btn');
+    if (!list || !btn) return;
+    if (S.usePublisherFont) { closeRqFontList(); return; }
+    if (rqFontListOpen) { closeRqFontList(); return; }
+    closeRsSelectx();
+    list.replaceChildren();
+    const addHeader = (label) => {
+      const h = document.createElement('div');
+      h.className = 'rq-fontchip-group';
+      h.textContent = label;
+      list.appendChild(h);
+    };
+    const addOpt = (label, key) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'rq-fontchip-opt';
+      b.setAttribute('role', 'option');
+      b.textContent = label;
+      if (key === S.font) b.classList.add('is-active');
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        S.font = key;
+        const fs = $('rs-font-family');
+        if (fs) fs.value = key;
+        applySettings();
+        refreshSettingsUI();
+        closeRqFontList();
+        requestEinkPanelRefresh();
+      });
+      list.appendChild(b);
+    };
+    addHeader(rt('reader.fontSystem'));
+    for (const [k, d] of Object.entries(SYSTEM_FONTS)) addOpt(d.label, k);
+    addHeader(rt('reader.fontGoogle'));
+    for (const [k, d] of Object.entries(GOOGLE_FONTS)) addOpt(d.label, k);
+    list.hidden = false;
+    btn.setAttribute('aria-expanded', 'true');
+    rqFontListOpen = true;
   }
 
   /* Кастомный выбор для нативных <select> (шрифт, начертание). На e-ink WebView M7
@@ -2320,6 +2391,8 @@ import { collapse, isMalformedLocationCfi } from '/foliate/epubcfi.js';
     rssBattery.classList.toggle('is-charging', batteryCharging);
   }
 
+  /** Индикаторы Wi-Fi/BT в статус-полосе (плитки меню их переключать не могут —
+      на Android 11 это только системные приложения, см. п.1 отчёта). */
   function renderNetIcon() {
     if (!rssWifi) return;
     const on = netTransport === 'wifi';
@@ -2547,6 +2620,9 @@ import { collapse, isMalformedLocationCfi } from '/foliate/epubcfi.js';
     }
     autoFlipArmed = !autoFlipArmed;
     syncAutoFlipTimer();
+    // Переоценка wake lock: при вкл автолиста держим экран, при выкл — отпускаем.
+    if (readerNeedsScreenOn()) void acquireReaderWakeLock();
+    else releaseReaderWakeLock();
     toast(autoFlipArmed ? rtp('app.autoFlipOn', { n: S.autoFlipSec }) : rt('app.autoFlipOff'));
   }
 
@@ -4875,6 +4951,55 @@ import { collapse, isMalformedLocationCfi } from '/foliate/epubcfi.js';
     });
   }
 
+  /**
+   * M7 (rk356x/Haoqing): per-app e-ink refresh mode, stored in the SystemUI provider row.
+   * 'off' → -1 (system default), 'a2' → 12 (A2, the «R» icon), 'gray256' → 256 (the «256» icon).
+   * Takes effect on the next focus of our window (framework pushes refresh_mode to the panel).
+   * Only wired when the native side reports M7 e-ink settings are available.
+   */
+  let m7EinkAvailable = false;
+  let m7EinkState = { a2On: false, gray256On: false };
+  function syncM7EinkGroup() {
+    const group = $('rs-m7-eink-group');
+    if (!group) return;
+    group.hidden = !(isAppEinkMode() && m7EinkAvailable);
+    document.querySelectorAll('[data-set-m7-eink]').forEach((btn) => {
+      const v = btn.dataset.setM7Eink;
+      const active = v === 'a2' ? m7EinkState.a2On : v === 'gray256' ? m7EinkState.gray256On : !(m7EinkState.a2On || m7EinkState.gray256On);
+      btn.classList.toggle('is-active', active);
+    });
+  }
+  function bindM7EinkSeg() {
+    document.querySelectorAll('[data-set-m7-eink]').forEach((btn) => {
+      if (btn.dataset.boundM7Eink === '1') return;
+      btn.dataset.boundM7Eink = '1';
+      btn.addEventListener('click', () => {
+        const api = window.__INPX_NATIVE?.setM7EinkMode;
+        if (typeof api !== 'function') return;
+        const v = btn.dataset.setM7Eink;
+        const mode = v === 'a2' ? 12 : v === 'gray256' ? 256 : -1;
+        api.call(window.__INPX_NATIVE, mode).then((res) => {
+          if (res && res.ok) {
+            m7EinkState = { a2On: !!res.a2On, gray256On: !!res.gray256On };
+          }
+          syncM7EinkGroup();
+        }).catch(() => {});
+      });
+    });
+  }
+  async function loadM7EinkSettings() {
+    const api = window.__INPX_NATIVE?.getM7EinkSettings;
+    if (typeof api !== 'function') { m7EinkAvailable = false; syncM7EinkGroup(); return; }
+    try {
+      const res = await api.call(window.__INPX_NATIVE);
+      m7EinkAvailable = !!(res && res.supported);
+      if (m7EinkAvailable) m7EinkState = { a2On: !!res.a2On, gray256On: !!res.gray256On };
+    } catch {
+      m7EinkAvailable = false;
+    }
+    syncM7EinkGroup();
+  }
+
   function initSettings() {
     ensureExtendedReadingSettingsUi();
     ensureAppVolumeKeysSettingsUi();
@@ -4886,6 +5011,7 @@ import { collapse, isMalformedLocationCfi } from '/foliate/epubcfi.js';
     bindSeg('[data-set-volume-keys]', 'volumeKeys');
     bindSeg('[data-set-status-mode]', 'statusMode');
     bindEinkRefreshSeg();
+    bindM7EinkSeg();
     populateFontSelect();
     const justifyEl = $('rs-justify');
     const hyphenateEl = $('rs-hyphenate');
@@ -4987,6 +5113,43 @@ import { collapse, isMalformedLocationCfi } from '/foliate/epubcfi.js';
       }).observe(quickEl);
     }
     $('reader-reset-settings')?.addEventListener('click', resetSettings);
+
+    /* Плитки «Автолист» / «Перерисовка» в нижнем ряду меню. Wi-Fi/BT-плитки убраны:
+       на Android 11 стороннее приложение не может вкл/выкл радио (только системные). */
+    const autoFlipTile = $('btn-autoflip');
+    const syncAutoFlipTile = () => {
+      if (autoFlipTile) autoFlipTile.classList.toggle('is-active', autoFlipArmed);
+    };
+    autoFlipTile?.addEventListener('click', () => {
+      toggleAutoFlip();
+      syncAutoFlipTile();
+      scheduleChromeHide();
+    });
+    $('btn-eink-refresh')?.addEventListener('click', () => {
+      requestEinkPanelRefresh();
+      scheduleChromeHide();
+    });
+
+    /* Плитка «шрифт»: inline-список семейств (см. openRqFontList). */
+    const rqFontBtn = $('rq-font-family-btn');
+    if (rqFontBtn) {
+      rqFontBtn.addEventListener('click', (e) => { e.stopPropagation(); openRqFontList(); });
+    }
+    $('rq-font-family-list')?.addEventListener('click', (e) => e.stopPropagation());
+    document.addEventListener('click', () => { if (rqFontListOpen) closeRqFontList(); });
+
+    /* Высота строки: степпер в нижней строке меню (1.2–2.4, шаг 0.1). */
+    const bumpLineHeight = (delta) => {
+      const sl = $('rs-line-height');
+      if (!sl) return;
+      const next = Math.min(2.4, Math.max(1.0, (Number(sl.value) || 1.6) + delta));
+      sl.value = String(next);
+      sl.dispatchEvent(new Event('input', { bubbles: true }));
+      const val = $('rq-lh-val');
+      if (val) val.textContent = Number(next).toFixed(1);
+    };
+    $('rq-lh-dec')?.addEventListener('click', () => { bumpLineHeight(-0.1); scheduleChromeHide(); });
+    $('rq-lh-inc')?.addEventListener('click', () => { bumpLineHeight(0.1); scheduleChromeHide(); });
 
     const textColorInput = $('rs-text-color');
     const textColorDefaultBtn = $('rs-text-color-default');
@@ -5234,6 +5397,9 @@ import { collapse, isMalformedLocationCfi } from '/foliate/epubcfi.js';
     syncPdfModeChrome();
     const rqFont = $('rq-font-val');
     if (rqFont) rqFont.textContent = String(S.fontSize);
+    renderRqFontChip();
+    const rqLh = $('rq-lh-val');
+    if (rqLh) rqLh.textContent = Number(S.lineHeight).toFixed(1);
     refreshSettingsSummaries();
     toggle('[data-set-volume-keys]', 'setVolumeKeys', S.volumeKeys);
     populateFontSelect();
@@ -5494,6 +5660,13 @@ import { collapse, isMalformedLocationCfi } from '/foliate/epubcfi.js';
     scheduleChromeHide();
   });
 
+  /* Плитка «Wi-Fi» в quick-меню (M7): открывает системные настройки Wi‑Fi
+     (тот же интент, что плитка «Настройки WiFi» на домашнем экране). */
+  $('btn-wifi')?.addEventListener('click', () => {
+    const api = window.__INPX_NATIVE?.openWifiSettings;
+    if (typeof api === 'function') api.call(window.__INPX_NATIVE).catch(() => {});
+  });
+
   $('btn-settings')?.addEventListener('click', () => openPanel('settings'));
   $('btn-toc')?.addEventListener('click', () => openPanel('toc'));
   $('btn-search')?.addEventListener('click', () => openPanel('search'));
@@ -5597,7 +5770,7 @@ import { collapse, isMalformedLocationCfi } from '/foliate/epubcfi.js';
       return;
     }
     if (e.data?.type === 'inpx-set-line-height' && Number.isFinite(Number(e.data.lineHeight))) {
-      S.lineHeight = Math.min(2.2, Math.max(1.2, Number(e.data.lineHeight)));
+      S.lineHeight = Math.min(2.4, Math.max(1.0, Number(e.data.lineHeight)));
       applySettings();
       refreshSettingsUI();
       return;
@@ -6832,6 +7005,8 @@ import { collapse, isMalformedLocationCfi } from '/foliate/epubcfi.js';
       applyBrightnessLevel(readBrightnessLevel(), { persist: false });
     }
     initWarmthGesture();
+    // M7: per-app e-ink refresh mode — спросить состояние у натива (провайдер SystemUI).
+    if (typeof loadM7EinkSettings === 'function') void loadM7EinkSettings();
   });
 
   function initBrightnessGesture() {

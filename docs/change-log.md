@@ -1,5 +1,223 @@
 # Change Log — INPX Book Reader MEEBOOK M7
 
+## 2026-11-09 — R1.13.0-m7.9 (круг 2 замечаний + плитка Wi‑Fi в меню читалки)
+
+**Замечания пользователя (5) + новая задача (Wi‑Fi-плитка).**
+
+**П.1 — «R» и «256» в строке состояния → меню.** Это QS-плитки M7:
+- **R** = A2-режим перерисовки e-ink (быстрая анимированная, `EPD_A2=12`,
+  выкл = 7/PART_GC16);
+- **256** = гамма-режим 256 оттенков серого (`persist.hq.gray256=256`).
+Глобальные свойства пишут только uid system — иконки в строке состояния из
+обычного приложения не переключаются. Доступный эквивалент — **per-app**:
+SystemUI выставляет exported-провайдер `content://com.android.systemui.eink`
+(класс `EinkSettingsProvider`, без проверок прав), и framework при фокусе окна
+применяет наш ряд к панели (`Activity.haoqingCustomOther → autoUpdateMode` →
+`HqAdditionManager.setSysProp sys.hq.updatemode` + полный кадр). Новый
+`M7EinkSettings.java` зеркалит записи SystemUI-плиток для сторонних
+приложений (`PaintConf.setAutoA2Enabled`/`setColor256Enabled`): A2 →
+`{is_refresh_setting:1, refresh_mode:"12"}`, 256 → `refresh_mode:"256"`, выкл →
+`{is_refresh_setting:0}` (row нет — вставляется полный ряд по умолчанию).
+В ридере: группа «Режим перерисовки (M7)» в Настройки → Управление
+(`rs-m7-eink-group`, seg off/A2/256), метод `setM7EinkMode` + `getM7EinkSettings`
+в bridge. **A2 подтверждено live** (logcat: `setSysProp`/`sendOneFullFrame`
+после записи ряда 12). 256 per-app записывается, но framework не
+переопределяет `sys.hq.updatemode` на "256" для сторонних (это sentinel) —
+эффект 256 на панели ограничен; оба варианта оставлены по решению пользователя
+(«оба — попытаться»): проверка эффекта — на устройстве.
+
+**П.2 — фон шрифтового списка в E-Ink-теме.** В блоке `[data-reader-theme="eink"]`
+не было `--r-surface` → чёрные названия шрифтов на тёмном фоне. Добавлен
+`--r-surface: #ffffff` (теперь объявлен во всех 5 темах).
+
+**П.3 — межстрочный 1.0 подтверждён пользователем, изменений нет.**
+
+**П.4 — статус-бар в полноэкранном режиме.** После того, как шторка временно
+показывала статус-бар, он не прятался обратно: Capacitor StatusBar использует
+современный `WindowInsetsController.hide()` — non-sticky. Механизм ROM
+(полноэкранный режим Haoqing) — legacy `SYSTEM_UI_FLAG_FULLSCREEN|HIDE_NAVIGATION|
+IMMERSIVE_STICKY` (=4102) с auto re-hide. Новый метод `setStickyImmersive`
+(ReaderNativePlugin) ставит/снимает эти флаги поверх стандартного
+StatusBar.hide()/show() (FoliateReader: при `inpx-reader-immersive` и при
+unmount — снять).
+
+**Wi‑Fi-плитка в меню читалки (новая задача).** Плитка «Настройки WiFi»
+на домашнем экране M7 — кастомная страница настроек (тумблеры **Wi‑Fi /
+Bluetooth / Режим полета / VPN**), а не штатная страница Wi‑Fi. По
+декомпиляции Settings.apk (вытянут с устройства, `/system_ext/priv-app/
+Settings/`): это фрагмент `com.android.settings.haoqing.HaoqingWirelessSettings`
+в хосте `com.android.settings/.SubSettings` (intent `:settings:show_fragment`);
+`SubSettings` **не exported** (SecurityException для сторонних uid) — плитка
+домашнего экрана (SystemUI, uid system) открывает её напрямую. Для
+сторонних приложений доступен exported-путь: activity
+`Settings$HaoqingWirelessSettingsActivity` с vendor-акцией
+`com.haoqing.action.wireless_SETTINGS` (тот же фрагмент, без разрешений) —
+проверено live на M7: `am start -a com.haoqing.action.wireless_SETTINGS`
+открыла нужную страницу. **Первая итерация была не та** (`ACTION_WIFI_SETTINGS`
+— штатный список сетей): заменено на vendor-акцию. По согласованию в quick-меню
+«День/ночь» **заменена плиткой «Wi‑Fi»**: нативный метод `openWifiSettings`
+(ReaderNativePlugin) шлёт `com.haoqing.action.wireless_SETTINGS` через bridge
+(`postNative`, добавлен в whitelist), `btn-wifi` в `generate-reader-html.mjs`
+(замена `btn-day-night` в приложении; веб-шаблон сервера не тронут), i18n
+`app.quickWifi`/`app.quickWifiHint` в RU+EN. Обработчик `btn-day-night` в
+reader.js оставлен (плитки больше нет, код безвреден) — переключение темы
+остаётся через точки тем в нижней строке меню. (В m7.8 `openWifiSettings`
+удалялся как переключатель радио; возвращён — открывает страницу M7.)
+Артефакты: `reference/haoqing/decoded/settings/` (Settings.apk + jadx-src),
+скриншоты `builds/reports/m7_probe_*.png`.
+
+**Не коммитить** до проверки пользователем (явное указание).
+
+**APK:** `builds/debug/app-debug.apk`, SHA-256
+`43bf585dca34978eea63302609c4ccb31e28d5fd8eb413d419559983b036012c`
+(JDK 21; `npm run build:app` → `cap sync` → `assembleDebug`; node --check /
+i18n-ключи / генератор HTML — OK). Проверка на M7 — пользователем.
+Первая сборка этого entry имела SHA `7484d649…` (vendor-интент ещё не был
+включён — `openWifiSettings` шлал штатный `ACTION_WIFI_SETTINGS`).
+
+## 2026-11-09 — R1.13.0-m7.8 (доработка m7.7: 5 замечаний)
+
+**Замечания пользователя.** (1) плитки Wi-Fi/BT открывают системное меню и BT
+даже не переключается — другой подход; (2) выбор шрифта не перерисовывает
+экран, названия смешиваются с текстом — прозрачность 100%; (3) межстрочный
+не уходит ниже 1.2 — нужно до 1.0; (4) нижняя строка заезжает на статус-полосу;
+(5) в сон не входит (20 мин).
+
+**П.1 — Wi-Fi/BT. Технический тупик подтверждён на M7.** Приложение — обычное
+(uid 10135), не системное. На Android 11 (API 30) вкл/выкл радио Wi-Fi
+(`WifiManager.setWifiEnabled`) и BT (`BluetoothAdapter.enable/disable`) — только
+для `android.uid.system` (Haoqing делает это лишь как `sharedUserId=system`).
+Vendor-сервисы (`hq.hw`, `hq_addition`, `eink`) радио не выдают (только e-ink/
+fast-draw/свойства). Интенты на ROM: Wi-Fi → полная страница настроек (тумблер
+вверху), BT → «Подключённые устройства» **без** основного тумблера;
+`ACTION_REQUEST_ENABLE`/`SETTINGS_PANEL` для BT не резолвятся. → По согласованию
+пользователя плитки **заменены действиями ридера**: «Автолист» (вкл/выкл
+автоперелистывания, подсветка `is-active` при включении) и «Перерисовка»
+(полный e-ink refresh через существующий `refreshEinkScreen`). Сетевые
+индикаторы остаются в строке состояния (`renderNetIcon`/`renderBtIcon` — только
+статус). Удалены: `openWifiSettings`/`openBluetoothSettings` (Java/TS/bridge),
+плитки `#btn-wifi`/`#btn-bt`, `syncQuickNetTiles()`, i18n `app.quickWifi`/
+`app.quickBt`/`app.quickSettings` (+ новые `app.quickAutoFlip`/`app.quickEink`).
+
+**П.2 — фон списка шрифтов.** Корневая причина: переменная `--r-surface`
+использовалась в `.rs-selectx-list` и `.rq-fontchip-list`, но **нигде не
+объявлена** → `background:var(--r-surface)` = transparent → текст книги
+просвечивал сквозь список. Объявлено `--r-surface` для всех 4 тем
+(`:root`/light/sepia/night) + e-ink-вариант уже есть (`--lite-surface`). После
+выбора шрифта в чип-списке добавлен `requestEinkPanelRefresh()` (полная
+перерисовка, убирает шлейф).
+
+**П.3 — межстрочный до 1.0.** `rs-line-height` min 1.2→1 (генератор), clamp
+степпера `bumpLineHeight` 1.2→1.0, clamp `inpx-set-line-height` 1.2→1.0
+(и max 2.2→2.4 для согласованности со слайдером).
+
+**П.4 — нижняя строка на статус-полосу.** В m7.6 `body.is-immersive #reader-body
+{ bottom:0 }` выводил последнюю строку текста *под* прозрачную статус-полосу.
+Возвращён нижний отступ `bottom:var(--r-status-h)` — строка больше не
+пересекается с полосой (честно, строка «до дна» из м7.6 убрана).
+
+**П.5 — сон. Корневая причина найдена и устранена.** В reader.js есть
+**Web Wake Lock API** (`navigator.wakeLock.request('screen')`): он запрашивался
+на **каждый `touchstart`** и в обработчике `release` **снова запрашивался** —
+экран держался включённым навсегда. Проверка на M7: окно MainActivity имело флаг
+`KEEP_SCREEN_ON`, `mUserActivity` не сбрасывался, экран не гас. Фикс:
+`readerNeedsScreenOn()` — lock теперь держится **только** при TTS (Android
+останавливает речь невидимой вкладки — исходный намеренный кейс) или при
+включённом автолисте; `toggleAutoFlip` переоценивает lock. Обычное чтение lock
+не держит → работает штатный таймаут сна ОС (M7 = 10 мин).
+
+**Проверка (M7, live, по прямому разрешению).** `node --check` / `npm run lint`
+(tsc) / `npm test` — 480/480. APK собран (JDK 21), установлен. На устройстве:
+- книга открывается без зависания (нет `ReferenceError`, позиция 48%/глава 7);
+- **сон:** после запуска без действий экран сам ушёл в `mWakefulness=Asleep`,
+  `Display Power: OFF`; окно читалки **без** `KEEP_SCREEN_ON`, `Wake Locks:0`;
+- меню 5×2: Автолист/Перерисовка на месте (Wi-Fi/BT убраны), чип шрифта +
+  степпер межстрочного в нижней строке; степпер доходит до 1.0;
+- нижняя строка текста не пересекается со статус-полосой.
+(Тестовые тапы степпера сдвинули страницу и оставили межстрочный 1.0 вместо
+исходных 1.2 — пользователю вернуть через степпер.)
+
+**APK:** `builds/debug/app-debug.apk`, SHA-256
+`a9aa09f821f4adcde3e9f46fa780d503861d0be58137ed81c7c8264dc8380c62`
+
+## 2026-11-09 — R1.13.0-m7.7 (задача 6: меню ридера — 5×2 плитки + шрифт/межстрочный)
+
+**Задача.** В меню ридера: плитки Wi-Fi и BT (10 плиток = 5×2); внизу, левее
+размера шрифта — выбор шрифта; правее тем — «что-нибудь» (согласовано:
+межстрочный интервал).
+
+**Как в Haoqing.** У Haoqing (`android:sharedUserId="android.uid.system"`)
+`setWifiEnabled` работает; в UI читалки (TTS/шрифты/экспорт) нет Wi-Fi-кнопки —
+она лишь открывает `android.settings.WIFI_SETTINGS` при офлайне. Полноценного
+эталона для переноса нет — реализация самостоятельная по тому же принципу
+(системная панель).
+
+**Ограничения (подтверждено по манифесту/коду Haoqing, без копирования).**
+Android 11 запрещает стороннему приложению вкл/выкл Wi-Fi/BT (`setWifiEnabled` —
+только системные; `Adapter.enable()` — SecurityException). Тап по плитке =
+открытие системной панели (один доп. тап по тумблеру там); состояние плитки —
+подсветка `is-on` (Wi-Fi: `NetworkCallback` transport=wifi, BT: `bluetooth_on`
+опрос — каналы уже есть от строки состояния, добавлен только `syncQuickNetTiles()`
+в `renderNetIcon`/`renderBtIcon`).
+
+**Реализация.**
+- Натив `ReaderNativePlugin.java`: `openWifiSettings()` /
+  `openBluetoothSettings()` → `startActivity(Settings.ACTION_WIFI_SETTINGS /
+  ACTION_BLUETOOTH_SETTINGS)` (без новых разрешений).
+- Мост: `readerNative.ts` (+whitelist), `reader-native-bridge.js` —
+  `openWifiSettings()`/`openBluetoothSettings()`.
+- `generate-reader-html.mjs`: после `btn-settings` — плитки `#btn-wifi`/`#btn-bt`
+  (иконки: wifi-арки, BT-глиф); в `.rq-row`: левее size — чип `#rq-font-family-btn`
+  + inline-список `#rq-font-family-list` (системные/офлайн-семейства), правее тем
+  — степпер `¶− 1.6 ¶+` (`#rq-lh-dec/inc`, `#rq-lh-val`).
+- `reader.js`: `openRqFontList`/`closeRqFontList`/`renderRqFontChip` (inline-список
+  в стиле `rs-selectx`, выбор → `S.font` + штатный `<select rs-font-family>` +
+  `applySettings`); `bumpLineHeight` (1.2–2.4, шаг 0.1, через штатный
+  `rs-line-height` input → `requestApplySettings`); тап плитки → `open*Settings`
+  (без автоскрытия — поверх откроется системный экран); `syncQuickNetTiles()`.
+  `refreshSettingsUI` синхронизирует чип и `rq-lh-val`.
+- `reader.css`: `.rq-tiles` → `repeat(5)` (и в `@media(max-width:640px)` — M7
+  viewport ~618px); стили `.rq-tile.is-on` (акцент, e-ink-вариант),
+  `.rq-fontchip*` (чип + список вверх, `position:absolute`, e-ink-вариант),
+  `--r-quick-h` ResizeObserver учитывает рост.
+- i18n: `app.quickWifi`/`app.quickBt`/`app.quickFont` (ru+en); исправлен пропущенный
+  `app.statusWifi` в EN (п.5 задачи 3 — сборщик падает на пропущенных ключах).
+
+**Проверка.** `node --check reader.js` — чисто; `npm run lint` — чисто;
+`npm test` — 480/480; APK собран (JDK 21) и установлен на M7.
+**Баг (найдён live-проверкой):** книга зависала на «Загрузка книги…» —
+`Uncaught ReferenceError: syncQuickNetTiles is not defined` (reader.js:2385):
+в первую ревизию попали только вызовы `syncQuickNetTiles()` в
+`renderNetIcon`/`renderBtIcon`, а определение функции было потеряно; сбой
+при init модуля рвал ридер молча (синтаксис валиден, `node --check` не
+ловит). Фикс: определение `syncQuickNetTiles()` возвращено; после пересборки
+книга открывается (live-проверка на M7: страница + меню 5×2, подсветка BT,
+степпер межстрочного, список чипа шрифта — работают; ошибок в logcat нет).
+Live-проверка остального — пользователем: тап плитки → системная панель,
+смена шрифта через чип.
+
+**APK:** `builds/debug/app-debug.apk`, SHA-256
+`50d8cdcc6eab60c912af48d4d5f51b85e22fe72d956147ba637d282ed42340e9`
+
+## 2026-11-09 — R1.13.0-m7.6 (задача 2.1: ещё одна строка снизу в полноэкранном режиме)
+
+**Задача.** «Сверху всё хорошо, снизу можно еще одну строку уместить» (полноэкранный
+режим по умолчанию).
+
+**Реализация.** `reader.css`: `body.is-immersive #reader-body` → `bottom:0`
+(обычный и fixed-layout варианты). Область чтения в immersive-режиме теперь
+доходит до самого низа экрана; строка состояния ридера остаётся
+`position:fixed; bottom:0; background:transparent; pointer-events:none`
+(z-index 210) и лежит поверх нижнего края текста с текст-тенью — выигрывается
+одна строка. Статус-полоса и так не перекрывала клики (`pointer-events:none`),
+листание по нижнему краю не блокируется.
+
+**Проверка:** `npm run lint` — чисто; `npm test` — 480/480; APK собран и
+установлен на M7 (live-проверка — пользователем).
+
+**APK:** `builds/debug/app-debug.apk`, SHA-256
+`5ec36852ff619c9e5904336e0d3676cded2bb2d5e013436631f55c9ba3ec7327`
+
 ## 2026-11-09 — R1.13.0-m7.5 (задача 3: строка состояния — часы/батарея/wifi/глава/страницы)
 
 **Задача.** Раскладка строки состояния: слева — часы, затем иконка батареи,

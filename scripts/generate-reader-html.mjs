@@ -112,6 +112,39 @@ function buildReaderHtml(lang) {
     '<button type="button" class="tb-btn" id="btn-app-back"$1><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>',
     'back link');
 
+  /* App quick menu (M7): 10 tiles → 5×2. «День/ночь» was replaced with a Wi‑Fi tile
+     (the M7 home-screen tile «Настройки WiFi»): it fires the stock
+     android.settings.WIFI_SETTINGS intent via the native plugin — no radio toggle,
+     just opens the system Wi‑Fi settings. The Wi‑Fi/BT radio tiles were dropped long
+     ago (a normal app can't toggle them on Android 11 — system-UID only, Haoqing can
+     only because it's sharedUserId=android.uid.system). Bottom row: font picker (left
+     of font size) and a line-height stepper (right of the themes). */
+  {
+    const wifiTile = `<button class="rq-tile" type="button" id="btn-wifi" title="${A('app.quickWifiHint')}" aria-label="${A('app.quickWifi')}"><span class="rq-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 9l2 2c4.97-4.97 13.03-4.97 18 0l2-2C16.93 2.93 7.08 2.93 1 9zm8 8l3 3 3-3c-1.65-1.66-4.34-1.66-6 0zm-4-4l2 2c2.76-2.76 7.24-2.76 10 0l2-2C15.14 9.14 8.87 9.14 5 13z"/></svg></span><span class="rq-label">${A('app.quickWifi')}</span></button>`;
+    html = html.replace(
+      /(<button class="rq-tile" type="button" id="btn-day-night"[\s\S]*?<\/button>)/,
+      wifiTile,
+    );
+    const autoFlipTile = `<button class="rq-tile" type="button" id="btn-autoflip" title="${A('app.quickAutoFlipHint')}" aria-label="${A('app.quickAutoFlip')}"><span class="rq-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.5 9a9 9 0 0114.9-3.4L23 10"/><path d="M20.5 15a9 9 0 01-14.9 3.4L1 14"/></svg></span><span class="rq-label">${A('app.quickAutoFlip')}</span></button>`;
+    const einkRefreshTile = `<button class="rq-tile" type="button" id="btn-eink-refresh" title="${A('app.einkRefreshHint')}" aria-label="${A('app.quickEink')}"><span class="rq-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg></span><span class="rq-label">${A('app.quickEink')}</span></button>`;
+    html = html.replace(
+      /(id="btn-settings"[\s\S]*?<\/button>)(\n  <\/div>\n  <div class="rq-row">)/,
+      `$1${autoFlipTile}${einkRefreshTile}$2`,
+    );
+
+    const fontChip = `<span class="rq-fontchip"><button type="button" class="rq-chip-btn" id="rq-font-family-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="${A('app.quickFont')}"><span class="rq-chip-val" id="rq-font-family-val"></span><span class="rq-step-chev" aria-hidden="true">&#8964;</span></button><div class="rq-fontchip-list" id="rq-font-family-list" role="listbox" hidden></div></span>`;
+    html = html.replace(
+      /(<div class="rq-row">\s*)(<div class="rq-step" role="group" aria-label=")/,
+      `$1${fontChip}\n    $2`,
+    );
+
+    const lhStep = `<div class="rq-step" role="group" aria-label="${A('app.lineHeight')}"><button type="button" class="rq-step-btn" id="rq-lh-dec" aria-label="${A('app.lineHeight')}">&para;&minus;</button><span class="rq-step-val" id="rq-lh-val">1.6</span><button type="button" class="rq-step-btn rq-step-btn-lg" id="rq-lh-inc" aria-label="${A('app.lineHeight')}">&para;+</button></div>`;
+    html = html.replace(
+      /(class="rs-theme-dot rq-theme-dot" type="button" data-set-theme="eink"[^>]*><span class="rs-dot-label">E-Ink<\/span><\/button><\/div>)(\n  <\/div>)/,
+      `$1\n    ${lhStep}$2`,
+    );
+  }
+
   /* Settings sheet: the same section list as the web, with the app's own options in each section. */
   const settingsRow = readerChrome.readerSettingsRow;
   const resetIcon = readerChrome.READER_ICONS.reset;
@@ -163,7 +196,7 @@ function buildReaderHtml(lang) {
           <div class="rs-group">
             <div class="rs-label">${A('app.lineHeight')}</div>
             <div class="rs-slider">
-              <input type="range" id="rs-line-height" name="readerLineHeight" min="1.2" max="2.4" step="0.1" aria-label="${A('app.lineHeight')}">
+              <input type="range" id="rs-line-height" name="readerLineHeight" min="1" max="2.4" step="0.1" aria-label="${A('app.lineHeight')}">
               <span class="rs-val" id="rs-line-height-val">1.6</span>
             </div>
           </div>
@@ -346,6 +379,15 @@ function buildReaderHtml(lang) {
               <button type="button" data-set-eink-refresh="5">${A('app.einkEvery5')}</button>
             </div>
             <div class="rs-hint">${A('app.einkRefreshHint')}</div>
+          </div>
+          <div class="rs-group" id="rs-m7-eink-group" hidden>
+            <div class="rs-label">${A('app.m7EinkMode')}</div>
+            <div class="rs-seg">
+              <button type="button" data-set-m7-eink="off">${A('app.m7EinkOff')}</button>
+              <button type="button" data-set-m7-eink="a2">${A('app.m7EinkA2')}</button>
+              <button type="button" data-set-m7-eink="gray256">${A('app.m7Eink256')}</button>
+            </div>
+            <div class="rs-hint">${A('app.m7EinkHint')}</div>
           </div>
           <div class="rs-group" id="rs-eink-volume-hint" hidden>
             <div class="rs-hint">${A('app.einkVolumeHint')}</div>

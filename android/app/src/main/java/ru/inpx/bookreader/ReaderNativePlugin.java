@@ -437,6 +437,8 @@ public class ReaderNativePlugin extends Plugin {
         if (m7Ok) {
             ret.put("m7EpdRefreshError", M7EpdRefresh.lastError());
         }
+        boolean m7SettingsOk = M7EinkSettings.isSupported();
+        ret.put("m7EinkSettings", m7SettingsOk);
         call.resolve(ret);
     }
 
@@ -471,6 +473,129 @@ public class ReaderNativePlugin extends Plugin {
             ret.put("ok", ok);
             if (!ok) ret.put("error", M7EpdRefresh.lastError());
             call.resolve(ret);
+        });
+    }
+
+    /**
+     * Per-app e-ink refresh settings M7 (A2 «R» / 256-gray «256» in the system QS icons),
+     * stored in the SystemUI provider row for our package. Framework applies the row
+     * to {@code sys.hq.updatemode} on activity focus (HqAddition service).
+     */
+    @PluginMethod
+    public void getM7EinkSettings(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            M7EinkSettings.isSupported();
+            if (!M7EinkSettings.isSupported()) {
+                JSObject ret = new JSObject();
+                ret.put("supported", false);
+                ret.put("error", M7EinkSettings.lastError());
+                call.resolve(ret);
+                return;
+            }
+            M7EinkSettings.loadState(getContext());
+            JSObject ret = new JSObject();
+            ret.put("supported", true);
+            ret.put("a2On", M7EinkSettings.a2On);
+            ret.put("gray256On", M7EinkSettings.gray256On);
+            String err = M7EinkSettings.lastError();
+            if (err != null && !err.isEmpty()) ret.put("error", err);
+            call.resolve(ret);
+        });
+    }
+
+    /**
+     * Set per-app refresh mode M7: -1 = off (system default), 12 = A2 («R»),
+     * 256 = 256 gray shades («256»). The value takes effect on the next focus of
+     * our window (framework pushes it via HqAddition).
+     */
+    @PluginMethod
+    public void setM7EinkMode(PluginCall call) {
+        Integer mode = call.getInt("mode");
+        if (mode == null) {
+            call.reject("Missing mode");
+            return;
+        }
+        if (mode != -1 && mode != M7EinkSettings.MODE_A2 && mode != M7EinkSettings.MODE_GRAY256) {
+            call.reject("Unsupported mode: " + mode);
+            return;
+        }
+        final int m = mode;
+        getActivity().runOnUiThread(() -> {
+            boolean ok = M7EinkSettings.setMode(getContext(), m);
+            JSObject ret = new JSObject();
+            ret.put("ok", ok);
+            ret.put("supported", M7EinkSettings.isSupported());
+            if (ok) {
+                ret.put("a2On", M7EinkSettings.a2On);
+                ret.put("gray256On", M7EinkSettings.gray256On);
+            } else {
+                String err = M7EinkSettings.lastError();
+                if (err != null && !err.isEmpty()) ret.put("error", err);
+            }
+            call.resolve(ret);
+        });
+    }
+
+    /**
+     * Полноэкранный режим M7. ROM Haoqing прячет status bar через legacy-флаги
+     * {@code HIDE_NAVIGATION | FULLSCREEN | IMMERSIVE_STICKY} (= 4102, см. fullScreen()
+     * Haoqing). На Android 11 это основной путь: sticky auto re-hide — статус-бар сам
+     * скрывается обратно после того, как шторка временно его показала.
+     * Modern WindowInsetsController.hide() такого поведения на M7 не даёт (non-sticky),
+     * поэтому при включении immersive выставляем legacy-флаги поверх (совместимо со
+     * штатным StatusBar.hide()/setOverlaysWebView Capacitor — они не конфликтуют).
+     * Вызывается вместе со StatusBar.hide()/show() из FoliateReader.
+     */
+    @PluginMethod
+    public void setStickyImmersive(PluginCall call) {
+        final Boolean enabled = call.getBoolean("enabled", false);
+        getActivity().runOnUiThread(() -> {
+            View decor = getActivity().getWindow() != null ? getActivity().getWindow().getDecorView() : null;
+            if (decor != null) {
+                int flags = decor.getSystemUiVisibility();
+                int mask = View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+                if (Boolean.TRUE.equals(enabled)) {
+                    flags |= mask;
+                } else {
+                    flags &= ~mask;
+                }
+                decor.setSystemUiVisibility(flags);
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("enabled", enabled);
+            call.resolve(ret);
+        });
+    }
+
+    /**
+     * Открывает страницу «Настройки WiFi» M7 (тумблеры Wi‑Fi / Bluetooth /
+     * Режим полета / VPN) — та же, что плитка «Настройки WiFi» на домашнем
+     * экране. Это кастомный фрагмент Haoqing
+     * (com.android.settings.haoqing.HaoqingWirelessSettings): штатный
+     * Settings.ACTION_WIFI_SETTINGS открывает другое (список сетей), а
+     * SubSettings (fragment-хост) не exported. Достаёт именно эту страницу
+     * vendor-акция com.haoqing.action.wireless_SETTINGS, которая привязана к
+     * exported-активности Settings$HaoqingWirelessSettingsActivity
+     * (проверено live на M7: am start -a com.haoqing.action.wireless_SETTINGS
+     * → нужная страница). Обычное приложение этот интент отправляет без
+     * разрешений.
+     */
+    @PluginMethod
+    public void openWifiSettings(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            try {
+                Intent intent = new Intent("com.haoqing.action.wireless_SETTINGS");
+                getContext().startActivity(intent);
+                call.resolve(new JSObject().put("ok", true));
+            } catch (Exception e) {
+                JSObject ret = new JSObject();
+                ret.put("ok", false);
+                ret.put("error", e.getClass().getSimpleName() + ": " + e.getMessage());
+                call.resolve(ret);
+            }
         });
     }
 

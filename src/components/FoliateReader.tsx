@@ -336,6 +336,7 @@ export default function FoliateReader({
       if (statusBarOwnerSeq === statusOwner) {
         statusBarOwnerSeq += 1;
       }
+      void ReaderNative.setStickyImmersive({ enabled: false }).catch(() => {});
       void (async () => {
         try {
           await StatusBar.show();
@@ -891,8 +892,12 @@ export default function FoliateReader({
               await StatusBar.setOverlaysWebView({ overlay: true });
               if (statusBarOwnerSeq !== statusOwner) return;
               if (enabled) {
+                // M7: legacy sticky-immersive, иначе ROM не скрывает status bar
+                // обратно после того, как шторка временно его показала.
+                await ReaderNative.setStickyImmersive({ enabled: true }).catch(() => {});
                 await StatusBar.hide();
               } else {
+                await ReaderNative.setStickyImmersive({ enabled: false }).catch(() => {});
                 await StatusBar.show();
               }
             } catch {

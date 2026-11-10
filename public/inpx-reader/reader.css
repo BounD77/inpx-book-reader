@@ -8,6 +8,7 @@
   --r-bg: #111110; --r-fg: #e8e4dc; --r-link: #c4b8a8;
   --r-bar: rgba(17,17,16,.94); --r-border: rgba(255,255,255,.08);
   --r-hover: rgba(255,255,255,.06); --r-accent: #c4b8a8;
+  --r-surface: #1d1c1a;
   --r-shadow: none;
   --r-safe-top: env(safe-area-inset-top, 0px);
   --r-safe-right: env(safe-area-inset-right, 0px);
@@ -37,6 +38,13 @@ body.is-immersive{
   --r-safe-bottom: 0px;
   --r-bottom-reserve: max(0px, var(--r-status-h));
 }
+/* Книжная область в полноэкранном режиме: статус-полоса прозрачная и лежит
+   поверх (pointer-events:none). Оставляем нижний отступ = высоте статус-полосы,
+   чтобы последняя строка текста не заезжала на неё. */
+body.is-immersive #reader-body,
+html.is-fixed-layout body.is-immersive #reader-body{
+  bottom:var(--r-status-h);
+}
 body:not(.chrome-hidden){
   --r-footer-stack: var(--r-footer-body);
 }
@@ -47,24 +55,28 @@ html:not(.status-strip-on):not(:has(.reader-status-strip.is-visible)) body:not(.
   --r-bg: #f7f6f2; --r-fg: #181817; --r-link: #5c5854;
   --r-bar: rgba(247,246,242,.94); --r-border: #e6e3dc;
   --r-hover: rgba(24,24,23,.05); --r-accent: #5c5854;
+  --r-surface: #ffffff;
   --r-shadow: none;
 }
 [data-reader-theme="sepia"] {
   --r-bg: #f4ecdc; --r-fg: #2a241b; --r-link: #8a2e1e;
   --r-bar: #fbf8f2; --r-border: #d9cebb;
   --r-hover: rgba(42,36,27,.06); --r-accent: #8a2e1e;
+  --r-surface: #ffffff;
   --r-shadow: none;
 }
 [data-reader-theme="night"] {
   --r-bg: #0d0b0a; --r-fg: #948b81; --r-link: #8a7a67;
   --r-bar: rgba(14,12,11,.96); --r-border: rgba(180,145,80,.05);
   --r-hover: rgba(180,145,80,.04); --r-accent: #786b59;
+  --r-surface: #1a1714;
   --r-shadow: 0 4px 24px rgba(0,0,0,.5);
 }
 [data-reader-theme="eink"] {
   --r-bg: #ffffff; --r-fg: #000000; --r-link: #000000;
   --r-bar: #ffffff; --r-border: #000000;
   --r-hover: #f0f0f0; --r-accent: #000000;
+  --r-surface: #ffffff;
   --r-shadow: none;
 }
 
@@ -2319,7 +2331,7 @@ html[data-eink="1"] .rne-text {
 }
 body.chrome-hidden .reader-quick{transform:translateY(calc(100% + var(--r-footer-h) + var(--r-status-h)))}
 .rq-tiles{
-  display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:4px;
+  display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;
   max-width:760px;margin:0 auto;
 }
 .rq-tile{
@@ -2350,8 +2362,43 @@ body.chrome-hidden .reader-quick{transform:translateY(calc(100% + var(--r-footer
 .rq-themes{display:flex;gap:8px}
 .rq-themes .rs-theme-dot{width:30px;height:30px}
 .rq-themes .rs-dot-label{display:none}
+/* Плитки Wi-Fi / BT: активный (включён) — выделен акцентом. */
+.rq-tile.is-on{background:color-mix(in srgb, var(--r-accent) 16%, transparent)}
+.rq-tile.is-on .rq-ico{color:var(--r-accent)}
+.rq-tile.is-on .rq-label{opacity:1}
+html[data-eink="1"] .rq-tile.is-on{background:var(--lite-ink)}
+html[data-eink="1"] .rq-tile.is-on .rq-ico,
+html[data-eink="1"] .rq-tile.is-on .rq-label{color:var(--lite-accent-fg)}
+/* Чип «Шрифт» в нижней строке меню: кнопка + inline-список семейств. */
+.rq-fontchip{position:relative;display:inline-flex}
+.rq-chip-btn{
+  display:inline-flex;align-items:center;gap:4px;max-width:150px;
+  min-height:38px;padding:0 12px;border:1px solid var(--r-border);border-radius:999px;
+  background:none;color:var(--r-fg);font:inherit;font-size:14px;font-weight:600;cursor:pointer;
+}
+.rq-chip-btn:hover{background:var(--r-hover)}
+.rq-chip-btn:focus-visible{outline:2px solid var(--r-accent);outline-offset:2px}
+.rq-chip-val{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rq-step-chev{opacity:.5;font-size:12px}
+.rq-fontchip-list{
+  position:absolute;bottom:calc(100% + 6px);left:0;z-index:20;
+  width:220px;max-height:min(50vh,22rem);overflow-y:auto;
+  background:var(--r-surface);border:1px solid var(--r-border);border-radius:10px;
+  box-shadow:0 8px 24px rgba(0,0,0,.18);padding:4px;
+}
+.rq-fontchip-list[hidden]{display:none}
+.rq-fontchip-group{padding:6px 12px 2px;font-size:11px;letter-spacing:.04em;text-transform:uppercase;opacity:.5}
+.rq-fontchip-opt{
+  width:100%;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:9px 12px;margin:0;font:inherit;font-size:14px;font-weight:500;text-align:left;
+  color:var(--r-fg);background:transparent;border:0;border-radius:6px;cursor:pointer;
+}
+.rq-fontchip-opt:hover,.rq-fontchip-opt:focus-visible{background:var(--r-hover)}
+.rq-fontchip-opt.is-active{color:var(--r-accent);font-weight:700}
+html[data-eink="1"] .rq-chip-btn{min-height:var(--lite-touch);border:2px solid var(--lite-line);background:var(--lite-surface);color:var(--lite-ink);font-weight:700}
+html[data-eink="1"] .rq-fontchip-list{background:var(--lite-surface);border:2px solid var(--lite-line);box-shadow:none}
 @media(max-width:640px){
-  .rq-tiles{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .rq-tiles{grid-template-columns:repeat(5,minmax(0,1fr))}
   .rq-row{gap:10px}
 }
 /* TTS dock sits above the tile menu while the menu is shown */
