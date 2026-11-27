@@ -1,6 +1,11 @@
 <h1 align="center">INPX Book Reader</h1>
 
 <p align="center">
+  <b> Адаптировано под Meebook M7</b>
+</p>
+
+<p a
+<p align="center">
   <a href="README.md">English</a> · <b>Русский</b>
 </p>
 
