@@ -19,7 +19,7 @@ import Skeleton, { BookListSkeleton, BookShelfSkeleton } from '../ui/Skeleton';
 import EmptyState from '../ui/EmptyState';
 import IconButton from '../ui/IconButton';
 import { useCatalogViewMode } from '../hooks/useCatalogViewMode';
-import { useDownloadQueue } from '../hooks/useDownloadQueue';
+import { useBookDownloadProgress, useDownloadQueue } from '../hooks/useDownloadQueue';
 import { useLongPress } from '../hooks/useLongPress';
 import { usePullToRefresh } from '../hooks/usePullToRefresh';
 import { textStyles, motion, radii, spacing } from '../ui/tokens';
@@ -27,6 +27,10 @@ import { bookTitleWithoutVolume, displayBookTitle, seriesLabel, seriesVolumeLabe
 import { getHomeRecentMode } from '../lib/appSettings';
 import { isHomeSectionVisible, orderShelves, useHomeLayout, type HomeSectionId } from '../lib/homeLayout';
 import type { CatalogViewMode } from '../lib/catalogViewMode';
+import { homeDownloadedBooks, useHomeDeviceBlocks } from '../lib/homeDeviceBlocks';
+import { defaultLibraryFolder, readLibraryFolders } from '../lib/libraryFolders';
+import { FolderCells } from './mybooks/LocalFolderBrowser';
+import { LauncherAppsPanel } from './LauncherApps';
 import { t } from '../i18n';
 
 function HomeSectionHeader({
@@ -231,7 +235,29 @@ interface HomeTabProps {
   onConnectionLost?: () => void;
   /** Library name from the server, shown in the home header. */
   siteName: string;
+  /**
+   * «Домашний экран» (the app is the device launcher): the same home as in the app; «Новое у любимых» shows its last list when offline.
+   */
+  /**
+   * «Скачанные» / «Папки» (Профиль → «Блоки главной», device-only switches): what is on this device,
+   * shown right after «Продолжить чтение»; no network needed.
+   */
+  device?: {
+    downloadedBooks: Book[];
+    onGoDownloaded: () => void;
+    onGoFolders: () => void;
+    onOpenFolder: (folderId: string) => void;
+  };
+  launcher?: {
+    /** «Все приложения» (bottom tab «Приложения»): owned by App so the tab bar can open it. */
+    appsOpen: boolean;
+    onAppsOpenChange: (open: boolean) => void;
+    /** «Профиль и настройки» row at the top of the apps list. */
+    onOpenProfile: () => void;
+  } | null;
 }
+
+type HomeBlockId = HomeSectionId | 'downloaded' | 'folders';
 
 export default function HomeTab({
   profile,
@@ -259,12 +285,20 @@ export default function HomeTab({
   readIds,
   onAuthExpired,
   onConnectionLost,
+  launcher = null,
+  device,
 }: HomeTabProps) {
+  const deviceBlocks = useHomeDeviceBlocks();
+  const appsOpen = Boolean(launcher?.appsOpen);
+  const onAppsOpenChange = launcher?.onAppsOpenChange;
+  const setAppsOpen = React.useCallback((open: boolean) => onAppsOpenChange?.(open), [onAppsOpenChange]);
   const [recommended, setRecommended] = React.useState<Book[]>([]);
   /** «Новое у любимых»; stays empty on servers without `/api/library/following`. */
   const [following, setFollowing] = React.useState<Book[]>([]);
   const [recLoading, setRecLoading] = React.useState(true);
   const [recError, setRecError] = React.useState(false);
+  /** The server is still building the pool after the polls ran out (not an error). */
+  const [recPending, setRecPending] = React.useState(false);
   const [recentServer, setRecentServer] = React.useState<Book[]>([]);
   const [recentLoading, setRecentLoading] = React.useState(false);
   const [recentError, setRecentError] = React.useState(false);
@@ -281,6 +315,7 @@ export default function HomeTab({
   }, []);
   // Account «Главная страница» (shared with the web profile): order and hidden blocks.
   const homeLayout = useHomeLayout();
+  // Launcher mode uses the same account layout («Блоки главной») as the app home.
   const showContinue = isHomeSectionVisible(homeLayout, 'continue');
   const showNovinki = isHomeSectionVisible(homeLayout, 'novinki') && recentMode !== 'off';
   const showRecommended = isHomeSectionVisible(homeLayout, 'recommended');
@@ -299,9 +334,10 @@ export default function HomeTab({
   React.useEffect(() => {
     if (homeRootEpochSeen.current === homeRootEpoch) return;
     homeRootEpochSeen.current = homeRootEpoch;
-    if (sectionView || openShelf) {
+    if (sectionView || openShelf || appsOpen) {
       setSectionView(null);
       setOpenShelf(null);
+      setAppsOpen(false);
       return;
     }
     scrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
@@ -389,6 +425,7 @@ export default function HomeTab({
           (job.status === 'queued' || job.status === 'downloading' || job.status === 'saving'),
       )
     : undefined;
+  const heroDownloadProgress = useBookDownloadProgress(hero?.id ?? '', Boolean(heroDownloadJob));
   const handleHeroTap = React.useCallback(() => {
     if (!heroBook || heroAction?.disabled) return;
     onOpenBook(heroBook);
@@ -404,6 +441,7 @@ export default function HomeTab({
     let pollTimer: number | undefined;
     setRecLoading(true);
     setRecError(false);
+    setRecPending(false);
 
     const load = async (attempt = 0) => {
       let waitingForPoll = false;
@@ -421,9 +459,10 @@ export default function HomeTab({
             return;
           }
           setRecommended([]);
-          setRecError(true);
+          setRecPending(true);
           return;
         }
+        setRecPending(false);
         setRecommended((res.items || []).slice(0, 8).map((b) => mapServerBook(b, serverConfig)));
         setRecError(false);
       } catch (e) {
@@ -522,6 +561,17 @@ export default function HomeTab({
 
   const closeSectionView = React.useCallback(() => setSectionView(null), []);
   const closeShelf = React.useCallback(() => setOpenShelf(null), []);
+  const closeApps = React.useCallback(() => setAppsOpen(false), []);
+
+  if (launcher && appsOpen) {
+    return (
+      <LauncherAppsPanel
+        isTabActive={isTabActive}
+        onClose={closeApps}
+        onOpenProfile={launcher.onOpenProfile}
+      />
+    );
+  }
 
   if (openShelf) {
     return (
@@ -588,7 +638,46 @@ export default function HomeTab({
   const heroSeriesName = hero ? seriesLabel(hero) : '';
   const heroVolume = hero ? seriesVolumeLabel(hero) : '';
 
-  const homeBlocks: Record<HomeSectionId, React.ReactNode> = {
+  const downloadedHome = device && deviceBlocks.downloaded
+    ? homeDownloadedBooks(device.downloadedBooks, mergedRecent.map((item) => item.id))
+    : [];
+  const folderSet = device && deviceBlocks.folders ? readLibraryFolders(storageDirectory ?? null) : null;
+  const homeFolders = folderSet
+    ? folderSet.folders.filter((f) => !(folderSet.hideDefaultInLocal && f.id === defaultLibraryFolder(folderSet).id))
+    : [];
+
+  const homeBlocks: Record<HomeBlockId, React.ReactNode> = {
+    downloaded: device && deviceBlocks.downloaded ? (
+      <section className="space-y-4">
+        <HomeSectionHeader title={t('common.onTheDevice')} actionLabel={t('common.all')} onAction={device.onGoDownloaded} />
+        <HomeBookPreview
+          books={downloadedHome}
+          maxRows={2}
+          viewMode={viewMode}
+          serverConfig={serverConfig}
+          storageDirectory={storageDirectory}
+          readingProgressByBookId={readingProgressByBookId}
+          downloadedBookIds={downloadedBookIds}
+          readIds={readIds}
+          onBookClick={onOpenBook}
+          onBookLongPress={onBookLongPress}
+          emptyLabel={t('homeTab.noDownloadedBooks')}
+        />
+      </section>
+    ) : null,
+    folders: device && deviceBlocks.folders ? (
+      <section className="space-y-4">
+        <HomeSectionHeader title={t('libraryCollections.folders')} actionLabel={t('common.all')} onAction={device.onGoFolders} />
+        {homeFolders.length ? (
+          <FolderCells
+            viewMode={viewMode}
+            items={homeFolders.map((f) => ({ key: f.id, label: f.label, onClick: () => device.onOpenFolder(f.id) }))}
+          />
+        ) : (
+          <p className={`${textStyles.caption} ${theme.textMuted} py-2`}>{t('homeTab.noFolders')}</p>
+        )}
+      </section>
+    ) : null,
     continue: (
     <>
       <div className={sideRecent.length > 0 ? 'grid grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-10 items-start' : ''}>
@@ -648,18 +737,18 @@ export default function HomeTab({
                   <div
                     className="flex-1 min-w-0 h-1 rounded-full bg-[var(--app-progress-track,var(--app-border))] overflow-hidden"
                     role="progressbar"
-                    aria-valuenow={Math.round(heroDownloadJob?.progress ?? 0)}
+                    aria-valuenow={Math.round(heroDownloadProgress)}
                     aria-valuemin={0}
                     aria-valuemax={100}
                     aria-label={t('common.downloadProgress')}
                   >
                     <div
                       className={`h-full ${theme.progress}`}
-                      style={{ width: `${Math.max(4, heroDownloadJob?.progress ?? 0)}%` }}
+                      style={{ width: `${Math.max(4, heroDownloadProgress)}%` }}
                     />
                   </div>
                   <span className={`shrink-0 ${textStyles.microBold} tabular-nums ${theme.textMuted}`}>
-                    {Math.round(heroDownloadJob?.progress ?? 0)}%
+                    {Math.round(heroDownloadProgress)}%
                   </span>
                 </div>
               ) : (
@@ -810,7 +899,7 @@ export default function HomeTab({
               loading={recLoading}
               onBookClick={handleCatalogBookTap}
               onBookLongPress={onBookLongPress}
-              emptyLabel={t('homeTab.nothingToSuggestYetRead')}
+              emptyLabel={recPending ? t('homeTab.recommendationsAreBeingPrepared') : t('homeTab.nothingToSuggestYetRead')}
             />
           )}
         </section>
@@ -875,8 +964,17 @@ export default function HomeTab({
 
   const scrollInner = (
     <>
+      {/* Launcher mode: the same blocks and order as the app home. */}
+      {/* Device blocks («Скачанные», «Папки») come right after «Продолжить чтение» (or first when it is hidden). */}
       {homeLayout.order
         .filter((id) => isHomeSectionVisible(homeLayout, id))
+        .flatMap((id, index, visible): HomeBlockId[] => {
+          const device: HomeBlockId[] = ['downloaded', 'folders'];
+          if (id === 'continue') return ['continue', ...device];
+          if (index === 0 && !visible.includes('continue')) return [...device, id];
+          return [id];
+        })
+        .concat(homeLayout.order.some((id) => isHomeSectionVisible(homeLayout, id)) ? [] : ['downloaded', 'folders'])
         .map((id) => <React.Fragment key={id}>{homeBlocks[id]}</React.Fragment>)}
     </>
   );

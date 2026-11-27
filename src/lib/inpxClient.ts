@@ -116,6 +116,9 @@ export interface InpxBookItem {
   readProgress?: number;
   /** Additive: `[{ format, label }]` in lists and `/meta`. */
   downloadFormats?: unknown;
+  /** Additive cover tones: dominant color + blurred 8×12 placeholder (data URI). */
+  coverColor?: string;
+  coverLqip?: string;
 }
 
 export interface Paginated<T> {
@@ -815,6 +818,24 @@ export async function addSeriesToShelfApi(config: ServerConfig, shelfId: number,
   return Number(data.added) || 0;
 }
 
+/** Server limit of `POST /api/shelves/batch-add-books` (BATCH_DOWNLOAD_MAX). */
+const SHELF_BATCH_MAX = 20;
+
+/** Several books onto one shelf in a few requests instead of one per book. → added shelf entries. */
+export async function addBooksToServerShelf(config: ServerConfig, shelfId: number, bookIds: string[]): Promise<number> {
+  const ids = [...new Set(bookIds.map((id) => toServerBookId(id)).filter(Boolean))];
+  let added = 0;
+  for (let i = 0; i < ids.length; i += SHELF_BATCH_MAX) {
+    const data = await apiPostJson<{ added?: number }>(
+      config,
+      '/api/shelves/batch-add-books',
+      { shelfIds: [shelfId], bookIds: ids.slice(i, i + SHELF_BATCH_MAX) },
+    );
+    added += Number(data.added) || 0;
+  }
+  return added;
+}
+
 /** Personal rating 1–5, 0 = none; `null` when the server has no rating API yet. */
 export async function fetchBookRating(config: ServerConfig, bookId: string): Promise<number | null> {
   try {
@@ -895,6 +916,83 @@ export async function fetchReadingStats(config: ServerConfig): Promise<ReadingSt
     if (err instanceof ApiError && err.status === 404) return null;
     throw err;
   }
+}
+
+export interface YearReviewBook {
+  id: string;
+  title: string;
+  authors: string;
+  coverColor?: string;
+  coverLqip?: string;
+}
+
+/** «Итоги года»: `GET /api/reading-stats/year?year=` (server with cover tones). */
+export interface YearReview {
+  /** A year, or 'all' for every year (then `byYear` instead of `byMonth`). */
+  year: number | 'all';
+  allTime: boolean;
+  total: number;
+  goal: number;
+  byMonth: number[];
+  busiestMonth: number | null;
+  byYear: Array<{ year: number; count: number }>;
+  busiestYear: number | null;
+  first: YearReviewBook | null;
+  last: YearReviewBook | null;
+  favorite: YearReviewBook | null;
+  covers: YearReviewBook[];
+  topAuthors: Array<{ name: string; displayName?: string; count: number }>;
+  topGenres: Array<{ name: string; displayName?: string; displayNameEn?: string; count: number }>;
+  topSeries: Array<{ name: string; displayName?: string; count: number }>;
+  ratedCount: number;
+  averageRating: number | null;
+  years: number[];
+}
+
+function normalizeYearReviewBook(raw: unknown): YearReviewBook | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  if (!o.id) return null;
+  return {
+    id: toLocalBookId(String(o.id)),
+    title: String(o.title ?? ''),
+    authors: String(o.authors ?? ''),
+    ...coverTonesFromItem(o as Pick<InpxBookItem, 'coverColor' | 'coverLqip'>),
+  };
+}
+
+/** `null` on servers without the route (older than the year review). */
+export async function fetchYearReview(config: ServerConfig, year?: number | 'all'): Promise<YearReview | null> {
+  let data: Record<string, unknown>;
+  try {
+    data = await apiJson<Record<string, unknown>>(config, `/api/reading-stats/year${year ? `?year=${encodeURIComponent(String(year))}` : ''}`);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+  const list = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
+  const byMonth = list<number>(data.byMonth).map((n) => Number(n) || 0);
+  const allTime = data.allTime === true || data.year === 'all';
+  return {
+    year: allTime ? 'all' : (Number(data.year) || new Date().getFullYear()),
+    allTime,
+    total: Number(data.total) || 0,
+    goal: Number(data.goal) || 0,
+    byMonth: byMonth.length === 12 ? byMonth : Array.from({ length: 12 }, (_, i) => byMonth[i] || 0),
+    busiestMonth: Number(data.busiestMonth) || null,
+    byYear: list<{ year: unknown; count: unknown }>(data.byYear).map((r) => ({ year: Number(r.year) || 0, count: Number(r.count) || 0 })).filter((r) => r.year),
+    busiestYear: Number(data.busiestYear) || null,
+    first: normalizeYearReviewBook(data.first),
+    last: normalizeYearReviewBook(data.last),
+    favorite: normalizeYearReviewBook(data.favorite),
+    covers: list<unknown>(data.covers).map(normalizeYearReviewBook).filter((b): b is YearReviewBook => Boolean(b)),
+    topAuthors: list(data.topAuthors),
+    topGenres: list(data.topGenres),
+    topSeries: list(data.topSeries),
+    ratedCount: Number(data.ratedCount) || 0,
+    averageRating: data.averageRating == null ? null : Number(data.averageRating),
+    years: list<number>(data.years).map(Number).filter(Boolean),
+  };
 }
 
 /** goal ≤ 0 removes it. */
@@ -2422,7 +2520,19 @@ export function mapServerBook(
     coverUrl: displayCoverUrl(config, item.id),
     contentUrl: bookContentUrl(config, item.id),
     readProgress: item.readProgress != null ? Math.round(Number(item.readProgress)) : undefined,
+    ...coverTonesFromItem(item),
   };
+}
+
+const COVER_COLOR_RE = /^#[0-9a-f]{6}$/i;
+const COVER_LQIP_RE = /^data:image\/webp;base64,[A-Za-z0-9+/=]+$/;
+
+/** Only well-formed tones reach the UI (they end up in inline styles). */
+export function coverTonesFromItem(item: Pick<InpxBookItem, 'coverColor' | 'coverLqip'>): { coverColor?: string; coverLqip?: string } {
+  const out: { coverColor?: string; coverLqip?: string } = {};
+  if (COVER_COLOR_RE.test(String(item.coverColor || ''))) out.coverColor = String(item.coverColor);
+  if (COVER_LQIP_RE.test(String(item.coverLqip || ''))) out.coverLqip = String(item.coverLqip);
+  return out;
 }
 
 export interface DeviceTokenExchange {

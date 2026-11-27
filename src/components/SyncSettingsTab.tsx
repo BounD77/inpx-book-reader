@@ -36,8 +36,10 @@ import { insecureHttpWarning, serverHostLabel } from '../lib/serverUrl';
 import { clearServerCredentials } from '../lib/secureServerConfig';
 import { parsePairingQrPayload, redeemPairingCode, saveUserPreferences } from '../lib/inpxClient';
 import {
+  downloadFormatLabel,
   isAppReadableDownloadFormat,
   isDownloadFormatOffOnServer,
+  isFb2ZipDownloadFormat,
   setDownloadFormat,
   setServerDownloadFormats,
   useDownloadFormat,
@@ -45,7 +47,10 @@ import {
 } from '../lib/downloadFormatPreference';
 import { setHomeLayout, useHomeLayout } from '../lib/homeLayout';
 import { forgetAccountForConfig } from '../lib/accounts';
-import HomeLayoutSettings from './HomeLayoutSettings';
+import HomeLayoutSettings, { HomeDeviceBlocksSettings } from './HomeLayoutSettings';
+import LauncherSettings from './LauncherSettings';
+import SleepScreenSettings from './SleepScreenSettings';
+import StoredBooksSettings from './StoredBooksSettings';
 import { scanAppPairingQr, isQrScanCanceled } from '../lib/scanAppPairingQr';
 import type { AppAppearance, AppColorSource } from '../lib/serverTheme';
 import type { EinkModePref } from '../lib/einkMode';
@@ -596,6 +601,8 @@ export default function SyncSettingsTab({
                 onSelect: () => onChangeEinkMode(item.id),
               }))}
             />
+            <LauncherSettings />
+            <SleepScreenSettings />
             {(
               [
                 {
@@ -638,6 +645,7 @@ export default function SyncSettingsTab({
                   });
               }}
             />
+            <HomeDeviceBlocksSettings />
             <SettingsChoice
               label={t('common.newBooks')}
               hint={t('syncSettingsTab.allNewBooksOrOnly')}
@@ -715,6 +723,7 @@ export default function SyncSettingsTab({
           <Button className="w-full whitespace-nowrap" onClick={handlePickFolder} loading={pickingFolder} disabled={pickingFolder}>
             {t('syncSettingsTab.addAFolder')}
           </Button>
+          <StoredBooksSettings storageDirectory={storageDirectory} />
         </section>
 
         <section className={sectionClass}>
@@ -847,18 +856,20 @@ const APP_DOWNLOAD_FORMAT_OPTIONS = [
   ['', t('syncSettingsTab.original')],
   ['epub2', 'EPUB'],
   ['epub3', 'EPUB3'],
+  ['fb2zip', 'FB2.ZIP'],
 ] as const;
 
 function downloadFormatHint(format: string, available: string[] | null): string {
   if (!format) return t('syncSettingsTab.asInTheWebsiteProfile');
   // Switched off by the admin (or no converter on the server): books keep coming as FB2.
   if (isDownloadFormatOffOnServer(format, available)) {
-    return t('syncSettingsTab.downloadFormatOffOnServer', { format: format.toUpperCase() });
+    return t('syncSettingsTab.downloadFormatOffOnServer', { format: downloadFormatLabel(format) });
   }
+  if (isFb2ZipDownloadFormat(format)) return t('syncSettingsTab.fb2ZipKeepsTheBook');
   if (isAppReadableDownloadFormat(format)) {
     return t('syncSettingsTab.theServerConvertsFb2To');
   }
-  return t('syncSettingsTab.theWebsiteHasSelectedThe', { format: format.toUpperCase() });
+  return t('syncSettingsTab.theWebsiteHasSelectedThe', { format: downloadFormatLabel(format) });
 }
 
 function SettingsChoice({

@@ -29,6 +29,22 @@ import { useAndroidLaunch } from './hooks/useAndroidLaunch';
 import { useServerBranding } from './hooks/useServerBranding';
 import { useServerConnection } from './hooks/useServerConnection';
 import { useEinkMode } from './hooks/useEinkMode';
+import {
+  forgetLauncherHome,
+  openFreezeSettings,
+  requestHomeRole,
+  requestUnrestricted,
+  useLauncherState,
+} from './lib/launcherHome';
+import { useDialog } from './ui/Dialog';
+import {
+  STORED_BOOKS_ASKED_KEY,
+  STORED_BOOKS_RESCAN_EVENT,
+  hasStoredFilesAccess,
+  isDownloadsLibraryFolder,
+  reattachStoredBooks,
+  requestStoredFilesAccess,
+} from './lib/storedBooks';
 import { useLocalLibrary } from './hooks/useLocalLibrary';
 import { useDownloadPipeline } from './hooks/useDownloadPipeline';
 import { useAppSync } from './hooks/useAppSync';
@@ -71,6 +87,7 @@ import { resolveNextInSeries, type NextInSeriesResult } from './lib/seriesNaviga
 import {
   FOLLOWING_WIDGET_MAX_BOOKS,
   isFollowingWidgetPlaced,
+  resolveCoverPath,
   syncContinueReadingWidget,
   syncFollowingWidget,
 } from './lib/continueWidget';
@@ -90,7 +107,8 @@ import {
 } from './lib/inpxClient';
 import { recentRemovedOnServer, withoutFinishedReading } from './lib/localReadingProgress';
 import { clearOfflineReadingHistory } from './lib/offlineReaderStore';
-import { warmCoverCache } from './lib/coverCache';
+import { resolveCoverUrl, warmCoverCache } from './lib/coverCache';
+import { setSleepScreenStatus, syncSleepScreen, useSleepScreenSettings } from './lib/sleepScreen';
 import { isBookDownloadInFlight, resolveBookPrimaryAction } from './lib/bookOpenPolicy';
 import type { Book, Shelf } from './types';
 
@@ -99,6 +117,9 @@ import { getHomeLayout, orderShelves, reorderShelfGroup, setHomeLayout, shelfOrd
 import { t } from './i18n';
 
 const CatalogTab = React.lazy(() => import('./components/CatalogTab'));
+
+/** Shelf list poll while Home / «Мои книги» is open (also runs on tab entry and on return to the app). */
+const SHELVES_POLL_MS = 30_000;
 
 function sameNames(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((name, i) => name === b[i]);
@@ -191,14 +212,32 @@ export default function App() {
   /** Bumped on Profile tab re-tap — back to the settings section list. */
   const [profileRootEpoch, setProfileRootEpoch] = React.useState(0);
   /** Profile stat tile → open this «Мои книги» collection. */
-  const [libraryOpenRequest, setLibraryOpenRequest] = React.useState<{ seg: LibrarySeg; n: number } | null>(null);
+  const [libraryOpenRequest, setLibraryOpenRequest] = React.useState<{ seg: LibrarySeg; n: number; folderId?: string } | null>(null);
   /** Bumped when the header status icon opens connection settings. */
   const [connectionFocusEpoch, setConnectionFocusEpoch] = React.useState(0);
   /** Bumped by «Обновить» in the new-version snackbar — scroll Profile to the update block. */
   const [updateFocusEpoch, setUpdateFocusEpoch] = React.useState(0);
   const readerOriginTabRef = React.useRef<AppTab>('home');
 
-  const { resetExitPrompt } = useAppBackButton(() => snackbar.show(t('app.pressAgainToExit'), undefined, 'default', 4000));
+  const launcherState = useLauncherState();
+  /** The app is the device's home screen right now («Профиль → Домашний экран»). */
+  const launcherActive = launcherState.isDefault;
+  const launcherActiveRef = React.useRef(launcherActive);
+  launcherActiveRef.current = launcherActive;
+  /** Launcher «Все приложения» (bottom tab «Приложения»); shown inside the Home tab. */
+  const [launcherAppsOpen, setLauncherAppsOpen] = React.useState(false);
+  const activeTabRef = React.useRef<AppTab>('home');
+  const goHomeTabRef = React.useRef<() => void>(() => {});
+
+  const { resetExitPrompt } = useAppBackButton(
+    () => snackbar.show(t('app.pressAgainToExit'), undefined, 'default', 4000),
+    () => {
+      if (!launcherActiveRef.current) return false;
+      // Launcher: Back on another tab goes Home, on Home it does nothing.
+      if (activeTabRef.current !== 'home') goHomeTabRef.current();
+      return true;
+    },
+  );
   // Смена вкладки между двумя Back отменяет окно «ещё раз для выхода».
   React.useEffect(() => {
     resetExitPrompt();
@@ -288,8 +327,11 @@ export default function App() {
       }
     }
 
+    setLauncherAppsOpen(false);
     setActiveTab(tab);
   }, [activeTab, clearCatalogDrilldown]);
+  activeTabRef.current = activeTab;
+  goHomeTabRef.current = () => handleTabChange('home');
 
   const handleOpenConnectionSettings = React.useCallback(() => {
     handleTabChange('profile');
@@ -316,7 +358,7 @@ export default function App() {
     serverConfigReady,
     connectionError,
     setConnectionError,
-    markServerDisconnected,
+    reportConnectionLost,
     markAuthExpired,
     handleServerConfigChange,
     handleTestConnection,
@@ -324,7 +366,7 @@ export default function App() {
     isVerifyingConnection,
   } = useServerConnection();
 
-  const inpxServer = useInpxServer(serverConfig, markServerDisconnected, markAuthExpired);
+  const inpxServer = useInpxServer(serverConfig, reportConnectionLost, markAuthExpired);
   const isOnline = inpxServer.online;
   const canReadOnline = isOnline;
 
@@ -399,7 +441,7 @@ export default function App() {
     document.addEventListener('visibilitychange', pull);
     window.addEventListener('focus', pull);
     pull();
-    timer = window.setInterval(pull, 8000);
+    timer = window.setInterval(pull, SHELVES_POLL_MS);
     return () => {
       document.removeEventListener('visibilitychange', pull);
       window.removeEventListener('focus', pull);
@@ -497,6 +539,8 @@ export default function App() {
   // The site's placeholder cover (image, title colour…) follows the library like its branding.
   React.useEffect(() => {
     applyCoverFallbackStyle(serverUiTheme?.coverFallback ?? null);
+    // index.css dims cover images a little in the dark theme unless the server turned it off.
+    document.documentElement.dataset.coverDim = serverUiTheme?.coverDim === false ? '0' : '1';
   }, [serverUiTheme]);
 
   React.useEffect(() => {
@@ -640,7 +684,7 @@ export default function App() {
     inpxServer,
     profile,
     onAuthExpired: markAuthExpired,
-    onConnectionLost: markServerDisconnected,
+    onConnectionLost: reportConnectionLost,
   });
 
   const {
@@ -681,6 +725,23 @@ export default function App() {
     registerDownloadedBook,
   } = bookActions;
 
+  // The open reader reports its position after every page turn. Re-rendering the whole (hidden)
+  // shell and the widget each time made page turns stutter: the lists are brought up to date when
+  // the book closes (closeReader) or the app goes to the background.
+  const readerStorePendingRef = React.useRef(false);
+  const handleReaderStoreSynced = React.useCallback(() => {
+    readerStorePendingRef.current = true;
+  }, []);
+  React.useEffect(() => {
+    const flush = () => {
+      if (document.visibilityState !== 'hidden' || !readerStorePendingRef.current) return;
+      readerStorePendingRef.current = false;
+      bumpReaderLocal();
+    };
+    document.addEventListener('visibilitychange', flush);
+    return () => document.removeEventListener('visibilitychange', flush);
+  }, [bumpReaderLocal]);
+
   const handleConsumePendingSearch = React.useCallback(() => {
     setCatalogPendingSearch(null);
   }, []);
@@ -698,6 +759,11 @@ export default function App() {
     // Widget taps that lead elsewhere leave an open book first.
     onOpenScreen: (tab) => {
       if (activeReaderRef.current) void handleCloseReader();
+      // Widget / launcher «Домой»: a book page, actions or queue sheet must not stay on top.
+      setActionsTarget(null);
+      setQueueSheetOpen(false);
+      setDownloadPromptBook(null);
+      setDownloadPromptError(null);
       handleTabChange(tab);
     },
     onOpenBookDetails: (book) => {
@@ -939,6 +1005,35 @@ export default function App() {
     [handleSetShelfOnHome],
   );
 
+  // Stable identity: «Мои книги» reloads the open shelf whenever this function changes, and an
+  // inline one changed on every render of App (a request per render while a shelf was open).
+  const localShelvesRef = React.useRef(localShelves);
+  localShelvesRef.current = localShelves;
+  const downloadedBooksWithFileRef = React.useRef(downloadedBooksWithFile);
+  downloadedBooksWithFileRef.current = downloadedBooksWithFile;
+  const loadRemoteShelfBooks = inpxServer.loadShelfBooks;
+  const loadLibraryShelfBooks = React.useCallback(
+    async (shelfId: number | string): Promise<Book[]> => {
+      const localBooks = () => {
+        const shelf = localShelvesRef.current.find((s) => String(s.id) === String(shelfId));
+        if (!shelf) return [];
+        const ids = new Set(shelf.bookIds);
+        return downloadedBooksWithFileRef.current.filter((b) => ids.has(b.id));
+      };
+      if (!isOnline || !/^\d+$/.test(String(shelfId))) return localBooks();
+      try {
+        const remote = await loadRemoteShelfBooks(Number(shelfId));
+        const seen = new Set(remote.map((book) => book.id));
+        return [...remote, ...localBooks().filter((book) => !seen.has(book.id))];
+      } catch (err) {
+        const local = localBooks();
+        if (local.length > 0) return local;
+        throw err;
+      }
+    },
+    [isOnline, loadRemoteShelfBooks],
+  );
+
   const handleAddBookToShelfFromUi = React.useCallback(
     async (bookId: string, shelfId: number | string) => {
       const added = await handleAddBookToShelf(bookId, String(shelfId));
@@ -1114,6 +1209,119 @@ export default function App() {
         : null,
     );
   }, [localRecentReading, downloadedBooksWithFile, inpxServer.readIds, readingProgressByBookId]);
+
+  // Books already in the library folder that the app does not know (a reinstall wipes its list, the
+  // files stay): found from their file names and registered again instead of being downloaded twice.
+  const downloadedBooksRef = React.useRef(downloadedBooks);
+  downloadedBooksRef.current = downloadedBooks;
+  const runStoredBooksScan = React.useCallback(
+    async (opts: { announceNone?: boolean; askAccess?: boolean } = {}) => {
+      if (!isAndroid() || !storageDirectory?.uri) return;
+      if (isDownloadsLibraryFolder(storageDirectory) && !(await hasStoredFilesAccess())) {
+        if (!opts.askAccess) return;
+        // Android 11+: the old files are invisible to a new install until «All files access» is on.
+        if (!(await requestStoredFilesAccess())) {
+          snackbar.show(t('storedBooks.noAccess'));
+          return;
+        }
+      }
+      const added = await reattachStoredBooks({
+        directory: storageDirectory,
+        known: downloadedBooksRef.current,
+        config: serverConfig,
+        register: registerDownloadedBook,
+      });
+      if (added > 0) snackbar.show(t('storedBooks.found', { n: added }));
+      else if (opts.announceNone) snackbar.show(t('storedBooks.noneFound'));
+    },
+    [storageDirectory, serverConfig, registerDownloadedBook, snackbar],
+  );
+  const storedBooksScannedRef = React.useRef(false);
+  React.useEffect(() => {
+    if (!libraryReady || !storageDirectoryReady || !storageDirectory?.uri || storedBooksScannedRef.current) return;
+    storedBooksScannedRef.current = true;
+    void (async () => {
+      // A fresh install that already has a library folder in Download/: ask once for the access that
+      // lets it see the old files; every other start just picks up what it can see.
+      const fresh = downloadedBooksRef.current.length === 0;
+      const asked = getAppSettingString(STORED_BOOKS_ASKED_KEY) === '1';
+      if (fresh && !asked && isDownloadsLibraryFolder(storageDirectory) && !(await hasStoredFilesAccess())) {
+        setAppSettingRaw(STORED_BOOKS_ASKED_KEY, '1');
+        const ok = await dialog.confirm({
+          title: t('storedBooks.askTitle'),
+          message: t('storedBooks.askMessage'),
+          confirmLabel: t('storedBooks.allow'),
+          cancelLabel: t('storedBooks.notNow'),
+        });
+        if (ok) await runStoredBooksScan({ askAccess: true, announceNone: true });
+        return;
+      }
+      await runStoredBooksScan();
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per start, when the library is loaded
+  }, [libraryReady, storageDirectoryReady, storageDirectory?.uri]);
+  // Profile → Хранилище «Найти скачанные книги» (also asks for access when it is missing).
+  React.useEffect(() => {
+    const onRescan = () => void runStoredBooksScan({ askAccess: true, announceNone: true });
+    window.addEventListener(STORED_BOOKS_RESCAN_EVENT, onRescan);
+    return () => window.removeEventListener(STORED_BOOKS_RESCAN_EVENT, onRescan);
+  }, [runStoredBooksScan]);
+
+  // The reader was the home screen and stopped being it without the user choosing another one
+  // (BOOX auto-freeze, an update, a firmware reset): say so once per start and offer the system
+  // dialog to take it back. «Не надо» = the user is fine without it, never asked again.
+  const dialog = useDialog();
+  const launcherLostAskedRef = React.useRef(false);
+  React.useEffect(() => {
+    if (!launcherState.lost || !libraryReady || launcherLostAskedRef.current) return;
+    launcherLostAskedRef.current = true;
+    const onyx = Boolean(launcherState.onyx);
+    void dialog
+      .confirm({
+        title: t('launcherLost.title'),
+        message: onyx ? t('launcherLost.messageBoox') : t('launcherLost.message'),
+        confirmLabel: t('launcherLost.restore'),
+        cancelLabel: t('launcherLost.notNow'),
+      })
+      .then(async (ok) => {
+        if (!ok) {
+          forgetLauncherHome();
+          return;
+        }
+        const next = await requestHomeRole();
+        if (next.onyx && next.canOpenFreeze) {
+          snackbar.show(t('launcherLost.freezeSnack'), { label: t('launcherSettings.open'), onClick: () => void openFreezeSettings() });
+        } else if (!next.onyx && !next.unrestricted) {
+          snackbar.show(t('launcherLost.backgroundSnack'), { label: t('launcherSettings.allow'), onClick: () => void requestUnrestricted() });
+        }
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per start, when the loss is seen
+  }, [launcherState.lost, libraryReady]);
+
+  // BOOX sleep picture: the same current book as the widget (device setting, Profile → Внешний вид).
+  const sleepScreenSettings = useSleepScreenSettings();
+  React.useEffect(() => {
+    if (!sleepScreenSettings.enabled) return;
+    const hero = withoutFinishedReading(localRecentReading, inpxServer.readIds, readingProgressByBookId)[0];
+    const onDisk = hero
+      ? downloadedBooksWithFile.some((b) => b.id === hero.id && Boolean(b.localFileName?.trim()))
+      : false;
+    if (!hero || !onDisk) {
+      // Nothing to draw (e.g. right after a reinstall): the old picture stays; the setting says why.
+      if (libraryReady) setSleepScreenStatus({ state: 'no-book' });
+      return;
+    }
+    const progress = readingProgressByBookId[hero.id] ?? hero.readProgress;
+    const series = hero.series ? `${hero.series}${hero.seriesNo ? ` · ${hero.seriesNo}` : ''}` : '';
+    void syncSleepScreen(
+      { id: hero.id, title: hero.title, author: hero.authorsDisplay, series, progress },
+      async (bookId) => {
+        // The full cover looks far better at full screen; fetched once when online, else the thumb.
+        await resolveCoverUrl({ bookId, variant: 'full', directory: storageDirectory, config: serverConfig }).catch(() => null);
+        return resolveCoverPath(bookId, 'full');
+      },
+    );
+  }, [sleepScreenSettings, localRecentReading, downloadedBooksWithFile, inpxServer.readIds, readingProgressByBookId, storageDirectory, serverConfig, libraryReady]);
 
   // Web «Убрать» from «Читаю» deletes the server history row, but a downloaded book with local
   // progress kept coming back here. When the server history changes, hide those books locally.
@@ -1326,7 +1534,9 @@ export default function App() {
             className="h-10 w-auto max-w-[14rem] object-contain"
           />
         </div>
-      ) : showOnboarding ? (
+      ) : showOnboarding && !launcherActive ? (
+        // As the home screen the app never hides behind the first-run wizard: without the shell there is
+        // no «Приложения» tab, and the device settings (Wi-Fi) could not be reached to finish the wizard.
         <TabScreenPanel active>
         <OnboardingFlow
           serverConfig={serverConfig}
@@ -1360,6 +1570,13 @@ export default function App() {
           onSearchAuthor={(name) => handleNavigateToCatalog(CATALOG_BROWSE_ROOT, name, null, activeTab === 'catalog' ? null : activeTab)}
           onSearchSeries={(name) => handleNavigateToCatalog(CATALOG_BROWSE_ROOT, null, name, activeTab === 'catalog' ? null : activeTab)}
           onSearchBook={handleHomeSearchBook}
+          launcherTabs={launcherActive ? {
+            appsOpen: launcherAppsOpen && activeTab === 'home',
+            onOpenApps: () => {
+              if (activeTab !== 'home') handleTabChange('home');
+              setLauncherAppsOpen(true);
+            },
+          } : null}
         >
           <TabScreenPanel active={activeTab === 'home'}>
             <HomeTab
@@ -1397,8 +1614,28 @@ export default function App() {
               } : undefined}
               readIds={isOnline ? inpxServer.readIds : undefined}
               onAuthExpired={markAuthExpired}
-              onConnectionLost={markServerDisconnected}
+              onConnectionLost={reportConnectionLost}
               siteName={siteName}
+              launcher={launcherActive ? {
+                appsOpen: launcherAppsOpen,
+                onAppsOpenChange: setLauncherAppsOpen,
+                onOpenProfile: () => handleTabChange('profile'),
+              } : null}
+              device={{
+                downloadedBooks: downloadedBooksWithFile,
+                onGoDownloaded: () => {
+                  handleTabChange('library');
+                  setLibraryOpenRequest((prev) => ({ seg: 'downloaded', n: (prev?.n ?? 0) + 1 }));
+                },
+                onGoFolders: () => {
+                  handleTabChange('library');
+                  setLibraryOpenRequest((prev) => ({ seg: 'local', n: (prev?.n ?? 0) + 1 }));
+                },
+                onOpenFolder: (folderId) => {
+                  handleTabChange('library');
+                  setLibraryOpenRequest((prev) => ({ seg: 'local', n: (prev?.n ?? 0) + 1, folderId }));
+                },
+              }}
             />
           </TabScreenPanel>
 
@@ -1449,7 +1686,7 @@ export default function App() {
                   setDownloadPromptError(null);
                 }}
                 onAuthExpired={markAuthExpired}
-                onConnectionLost={markServerDisconnected}
+                onConnectionLost={reportConnectionLost}
                 onSetCollectionOnHome={isOnline ? handleSetCollectionOnHome : undefined}
                 onReorderCollections={isOnline ? handleReorderCollections : undefined}
               />
@@ -1479,24 +1716,7 @@ export default function App() {
               favoriteAuthorItems={isOnline ? inpxServer.favoriteAuthorItems : undefined}
               favoriteSeriesItems={isOnline ? inpxServer.favoriteSeriesItems : undefined}
               fetchSectionBooks={isOnline ? inpxServer.fetchSectionBooks : undefined}
-              loadShelfBooks={async (shelfId) => {
-                const localBooks = () => {
-                  const shelf = localShelves.find((s) => String(s.id) === String(shelfId));
-                  if (!shelf) return [];
-                  const ids = new Set(shelf.bookIds);
-                  return downloadedBooksWithFile.filter((b) => ids.has(b.id));
-                };
-                if (!isOnline || !/^\d+$/.test(String(shelfId))) return localBooks();
-                try {
-                  const remote = await inpxServer.loadShelfBooks(Number(shelfId));
-                  const seen = new Set(remote.map((book) => book.id));
-                  return [...remote, ...localBooks().filter((book) => !seen.has(book.id))];
-                } catch (err) {
-                  const local = localBooks();
-                  if (local.length > 0) return local;
-                  throw err;
-                }
-              }}
+              loadShelfBooks={loadLibraryShelfBooks}
               onOpenBook={handleBookPrimaryAction}
               onContinueBook={handleContinueBook}
               onRegisterBook={registerDownloadedBook}
@@ -1609,7 +1829,7 @@ export default function App() {
                 nextInSeries={readerNextInSeries}
                 autoStartTtsToken={ttsAutostart?.bookId === activeReader.bookId ? ttsAutostart.token : 0}
                 onClose={() => { void handleCloseReader(); }}
-                onStoreSynced={bumpReaderLocal}
+                onStoreSynced={handleReaderStoreSynced}
                 onOpenNextInSeries={handleOpenNextInSeriesFromReader}
             />
           </div>

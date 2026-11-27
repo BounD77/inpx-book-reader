@@ -1,5 +1,5 @@
 import React from 'react';
-import { HardDrive, Trash2, FolderPlus } from 'lucide-react';
+import { ArrowLeft, HardDrive, Trash2, FolderPlus } from 'lucide-react';
 import { theme } from '../lib/appTheme';
 import { textStyles, touchMin, radii } from '../ui/tokens';
 import { Book, ServerConfig } from '../types';
@@ -12,24 +12,13 @@ import { useOverlayBackHandler } from '../hooks/useBackHandler';
 import type { StorageDirectory } from '../lib/storageDirectory';
 import type { UiShelf } from '../lib/inpxClient';
 import Button from '../ui/Button';
-import { readOfflineReaderData } from '../lib/offlineReaderStore';
-import { parseSyncTs } from '../lib/readerActivitySync';
 import { filterBooksLocal, sortBooksLocal } from '../lib/localBookSort';
+import { downloadedFolderView, existingDownloadedPath } from '../lib/downloadedFolders';
+import { FolderCells } from './mybooks/LocalFolderBrowser';
 import LocalBookFilter from './mybooks/LocalBookFilter';
 import { usePageTitle } from '../ui/pageTitle';
 import { useBarHeight } from '../ui/useBarHeight';
-import BookSortBar from './catalog/BookSortBar';
-import { t } from '../i18n';
-
-type DeviceSort = 'recent' | 'title' | 'author' | 'volume' | 'rating';
-
-const DEVICE_SORT_OPTIONS: Array<{ id: DeviceSort; label: string }> = [
-  { id: 'recent', label: t('deviceLibraryTab.recentlyOpened') },
-  { id: 'title', label: t('common.title') },
-  { id: 'author', label: t('common.author') },
-  { id: 'volume', label: t('common.volumeNumber') },
-  { id: 'rating', label: t('common.rating') },
-];
+import { t, tn } from '../i18n';
 
 interface DeviceLibraryTabProps {
   books: Book[];
@@ -47,8 +36,9 @@ interface DeviceLibraryTabProps {
   /** Tap opens the book page, same as catalog and home. */
   onOpenDetails?: (book: Book) => void;
   onBookLongPress?: (book: Book) => void;
-  onRemoveBooks?: (bookIds: string[]) => void | Promise<void>;
-  onAddBooksToShelf?: (shelfId: number | string, bookIds: string[]) => void | Promise<void>;
+  /** Resolves `false` when nothing was done (dialog cancelled, request failed): the selection stays. */
+  onRemoveBooks?: (bookIds: string[]) => void | boolean | Promise<void | boolean>;
+  onAddBooksToShelf?: (shelfId: number | string, bookIds: string[]) => void | boolean | Promise<void | boolean>;
   onGoCatalog?: () => void;
   onGoProfile?: () => void;
   embedded?: boolean;
@@ -75,7 +65,7 @@ export default function DeviceLibraryTab({
   resetEpoch = 0,
 }: DeviceLibraryTabProps) {
   usePageTitle(t('common.onTheDevice'), undefined, !embedded);
-  const [sort, setSort] = React.useState<DeviceSort>('recent');
+  const [path, setPath] = React.useState<string[]>([]);
   const [selectMode, setSelectMode] = React.useState(false);
   const [selected, setSelected] = React.useState<Set<string>>(() => new Set());
   const [shelfPickerOpen, setShelfPickerOpen] = React.useState(false);
@@ -84,23 +74,38 @@ export default function DeviceLibraryTab({
   const [setToolEl, toolH] = useBarHeight();
   const { viewMode, setViewMode } = useCatalogViewMode('books');
   const resetEpochSeen = React.useRef(resetEpoch);
+  const scrollRef = React.useRef<HTMLDivElement | null>(null);
+  const scrollByDepth = React.useRef<number[]>([]);
 
-  const sorted = React.useMemo(() => {
-    if (sort !== 'recent') return sortBooksLocal(books, sort);
-    return [...books].sort((a, b) => {
-      const da = readOfflineReaderData(a.id);
-      const db = readOfflineReaderData(b.id);
-      const ra = parseSyncTs(da.positionChangedAt || da.updatedAt);
-      const rb = parseSyncTs(db.positionChangedAt || db.updatedAt);
-      if (ra !== rb) return rb - ra;
-      const pa = readingProgressByBookId[a.id] ?? a.readProgress ?? 0;
-      const pb = readingProgressByBookId[b.id] ?? b.readProgress ?? 0;
-      if (pa !== pb) return pb - pa;
-      return a.title.localeCompare(b.title, 'ru');
-    });
-  }, [books, readingProgressByBookId, sort]);
+  // As the books lie in the library folder (Автор/Серия/файл). A search shows the matching books flat.
+  const sorted = books;
+  const view = React.useMemo(() => downloadedFolderView(books, path), [books, path]);
+  const searchHits = React.useMemo(
+    () => (query.trim() ? sortBooksLocal(filterBooksLocal(books, query), 'title') : null),
+    [books, query],
+  );
+  const downloadedIds = React.useMemo(() => books.map((b) => b.id), [books]);
+  const shownBooks = searchHits ?? view.books;
 
-  const visible = React.useMemo(() => filterBooksLocal(sorted, query), [sorted, query]);
+  // A folder emptied by a delete: go up to the nearest one that still has books.
+  React.useEffect(() => {
+    const p = existingDownloadedPath(books, path);
+    if (p.length !== path.length) setPath(p);
+  }, [books, path]);
+
+  const openFolder = React.useCallback((name: string) => {
+    scrollByDepth.current[path.length] = scrollRef.current?.scrollTop ?? 0;
+    scrollByDepth.current.length = path.length + 1;
+    setPath((p) => [...p, name]);
+  }, [path.length]);
+  const goUp = React.useCallback(() => setPath((p) => p.slice(0, -1)), []);
+  // A folder opens at the top; going up returns to where its parent list was.
+  React.useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = scrollByDepth.current[path.length] ?? 0;
+  }, [path]);
+
+  useOverlayBackHandler(path.length > 0 && !searchHits, goUp);
 
   const exitSelect = React.useCallback(() => {
     setSelectMode(false);
@@ -116,7 +121,13 @@ export default function DeviceLibraryTab({
     if (resetEpochSeen.current === resetEpoch) return;
     resetEpochSeen.current = resetEpoch;
     exitSelect();
+    setPath([]);
   }, [resetEpoch, exitSelect]);
+
+  // Selection belongs to the folder on screen.
+  React.useEffect(() => {
+    exitSelect();
+  }, [path, exitSelect]);
 
   const toggleSelected = React.useCallback((bookId: string) => {
     setSelected((prev) => {
@@ -131,8 +142,8 @@ export default function DeviceLibraryTab({
     if (!onRemoveBooks || selected.size === 0) return;
     setBusy(true);
     try {
-      await onRemoveBooks([...selected]);
-      exitSelect();
+      const done = await onRemoveBooks([...selected]);
+      if (done !== false) exitSelect();
     } finally {
       setBusy(false);
     }
@@ -143,8 +154,8 @@ export default function DeviceLibraryTab({
       if (!onAddBooksToShelf || selected.size === 0) return;
       setBusy(true);
       try {
-        await onAddBooksToShelf(shelfId, [...selected]);
-        exitSelect();
+        const done = await onAddBooksToShelf(shelfId, [...selected]);
+        if (done !== false) exitSelect();
       } finally {
         setBusy(false);
       }
@@ -195,37 +206,72 @@ export default function DeviceLibraryTab({
       className="relative flex-1 min-h-0 h-full"
       style={{ ['--inpx-tool' as string]: `${toolH}px` }}
     >
-      <div className="absolute inset-0 overflow-y-auto inpx-page-scroll px-5 py-4">
-        {visible.length === 0 ? (
-          <p className={`py-8 text-center ${textStyles.body} ${theme.textMuted}`}>{t('common.nothingFound')}</p>
+      <div ref={scrollRef} className="absolute inset-0 overflow-y-auto inpx-page-scroll px-5 py-4">
+        {searchHits ? (
+          searchHits.length === 0 ? (
+            <p className={`py-8 text-center ${textStyles.body} ${theme.textMuted}`}>{t('common.nothingFound')}</p>
+          ) : null
+        ) : (
+          <>
+            {path.length > 0 ? (
+              <div className="mb-3">
+                <button
+                  type="button"
+                  onClick={goUp}
+                  className={`${touchMin} -ml-1 px-1 inline-flex items-center gap-2 ${textStyles.captionBold} ${theme.accentText} ${theme.focusRing}`}
+                >
+                  <ArrowLeft className="w-5 h-5" aria-hidden /> {t('common.back')}
+                </button>
+                <h2 className={`${textStyles.bookTitle} ${theme.text} break-words`}>{path[path.length - 1]}</h2>
+                {path.length > 1 ? (
+                  <p className={`${textStyles.caption} ${theme.textMuted} truncate`}>{path.slice(0, -1).join(' › ')}</p>
+                ) : null}
+              </div>
+            ) : null}
+            {view.folders.length > 0 ? (
+              <div className={view.books.length ? 'mb-4' : ''}>
+                <FolderCells
+                  viewMode={viewMode}
+                  items={view.folders.map((folder) => ({
+                    key: folder.name,
+                    label: folder.name,
+                    hint: tn('common.booksCount', folder.count),
+                    onClick: () => openFolder(folder.name),
+                  }))}
+                />
+              </div>
+            ) : null}
+          </>
+        )}
+        {shownBooks.length > 0 ? (
+          <CatalogBookList
+            books={shownBooks}
+            viewMode={viewMode}
+            serverConfig={serverConfig}
+            storageDirectory={storageDirectory}
+            downloadedBookIds={downloadedIds}
+            readingProgressByBookId={readingProgressByBookId}
+            readIds={readIds}
+            selectedBookIds={selectMode ? selected : undefined}
+            virtualizeList={false}
+            onBookClick={(book) => {
+              if (selectMode) {
+                toggleSelected(book.id);
+                return;
+              }
+              if (onOpenDetails) {
+                onOpenDetails(book);
+                return;
+              }
+              onOpenBook(book);
+            }}
+            onBookLongPress={
+              selectMode
+                ? (book) => toggleSelected(book.id)
+                : onBookLongPress
+            }
+          />
         ) : null}
-        <CatalogBookList
-          books={visible}
-          viewMode={viewMode}
-          serverConfig={serverConfig}
-          storageDirectory={storageDirectory}
-          downloadedBookIds={sorted.map((b) => b.id)}
-          readingProgressByBookId={readingProgressByBookId}
-          readIds={readIds}
-          selectedBookIds={selectMode ? selected : undefined}
-          virtualizeList={false}
-          onBookClick={(book) => {
-            if (selectMode) {
-              toggleSelected(book.id);
-              return;
-            }
-            if (onOpenDetails) {
-              onOpenDetails(book);
-              return;
-            }
-            onOpenBook(book);
-          }}
-          onBookLongPress={
-            selectMode
-              ? (book) => toggleSelected(book.id)
-              : onBookLongPress
-          }
-        />
       </div>
       <div
         ref={setToolEl}
@@ -233,14 +279,10 @@ export default function DeviceLibraryTab({
         style={{ top: 'calc(var(--app-header-offset, 4rem) + var(--inpx-under, 0px))' }}
       >
         {sorted.length > 1 ? <LocalBookFilter value={query} onChange={setQuery} /> : null}
-        <div className="flex items-center justify-between gap-3">
-          <BookSortBar
-            value={sort}
-            options={DEVICE_SORT_OPTIONS}
-            onChange={(id) => setSort(id as DeviceSort)}
-          />
+        <div className="flex items-center justify-end gap-3">
           <div className="flex items-center shrink-0">
             <ViewModeToggle value={viewMode} onChange={setViewMode} />
+            {shownBooks.length > 0 || selectMode ? (
             <button
               type="button"
               className={`${touchMin} px-2 inline-flex items-center gap-1.5 ${textStyles.captionBold} ${theme.accentText} ${theme.focusRing}`}
@@ -252,6 +294,7 @@ export default function DeviceLibraryTab({
             >
               {selectMode ? t('common.cancel') : t('deviceLibraryTab.select')}
             </button>
+            ) : null}
           </div>
         </div>
         {selectMode && (
