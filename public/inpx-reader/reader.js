@@ -669,6 +669,9 @@ import { collapse, isMalformedLocationCfi } from '/foliate/epubcfi.js';
     pageHaptic: false,
     /** E-Ink: полная перерисовка экрана каждые N страниц (1 / 3 / 5). */
     einkFullRefreshEvery: 5,
+    /** M7 (MEEBOOK): нижняя рамка — это hardware Back. По умолчанию нажатие НЕ закрывает
+     *  книгу и не уводит на главную; включается в настройках «Управление». */
+    m7BezelBackToHome: false,
   };
   const SYSTEM_FONTS = {
     serif: { label: 'Georgia', stack: 'Georgia, "Times New Roman", serif' },
@@ -1081,6 +1084,7 @@ import { collapse, isMalformedLocationCfi } from '/foliate/epubcfi.js';
     if (typeof S.statusShowChapterLeft !== 'boolean') S.statusShowChapterLeft = defaults.statusShowChapterLeft;
     if (typeof S.statusShowClock !== 'boolean') S.statusShowClock = defaults.statusShowClock;
     if (typeof S.pageHaptic !== 'boolean') S.pageHaptic = defaults.pageHaptic;
+    if (typeof S.m7BezelBackToHome !== 'boolean') S.m7BezelBackToHome = defaults.m7BezelBackToHome;
     {
       const er = Number(S.einkFullRefreshEvery);
       S.einkFullRefreshEvery = [1, 3, 5].includes(er) ? er : defaults.einkFullRefreshEvery;
@@ -1279,7 +1283,12 @@ import { collapse, isMalformedLocationCfi } from '/foliate/epubcfi.js';
       html { color: ${fg} !important; background: ${bg} !important; }
       ${fontFamilyRule}
       body { color: ${fg} !important; background: ${bg} !important; font-size: ${S.fontSize}px !important; font-weight: ${weight} !important; letter-spacing: ${ls}em !important; }
-      pre, code, kbd, samp { font-family: ${mono} !important; }
+      pre { font-family: ${mono} !important; }
+      /* <code> в книгах — не код, а «emphasis» (FB2-конвенция: цитаты, мысли, чужие
+         строки). Ведущая вёрстка делает его моноширинным меньшим шрифтом — читается
+         чужеродно. Возвращаем шрифт основного текста, только наклонный; настоящие
+         блоки pre (кода) остаются моноширинными. */
+      code, kbd, samp { font-family: inherit !important; font-size: inherit !important; font-style: italic; }
       p,li,blockquote,dd,div { line-height: ${S.lineHeight} !important; }
       p { margin-block-start: ${ps}em !important; margin-block-end: 0 !important; text-indent: ${ti}em !important; }
       p:first-child, li p:first-child, blockquote p:first-child { margin-block-start: 0 !important; }
@@ -2398,7 +2407,8 @@ import { collapse, isMalformedLocationCfi } from '/foliate/epubcfi.js';
     const pct = Math.max(0, Math.min(100, Math.round(batteryLevel)));
     if (rssBatFill) {
       const w = 26 * Math.max(0.12, pct / 100); // минимальная полоска, чтобы не «пусто»
-      rssBatFill.setAttribute('x', String(3 + (26 - w) / 2));
+      // Заполнение растёт от левого края (как в штатной иконке), а не от центра.
+      rssBatFill.setAttribute('x', '3');
       rssBatFill.setAttribute('width', String(w));
     }
     rssBattery.classList.toggle('is-charging', batteryCharging);
@@ -2871,6 +2881,15 @@ import { collapse, isMalformedLocationCfi } from '/foliate/epubcfi.js';
       S.pageHaptic = pageHapticEl.checked;
       saveSettings();
     });
+    // M7: нижняя рамка (интегральный Back) закрывает книгу и уходит на главную.
+    const bezelBackEl = $('rs-m7-bezel-back');
+    if (bezelBackEl) {
+      bezelBackEl.checked = S.m7BezelBackToHome === true;
+      bezelBackEl.addEventListener('change', () => {
+        S.m7BezelBackToHome = bezelBackEl.checked;
+        saveSettings();
+      });
+    }
     refreshTapZonesUi();
   }
 
@@ -4693,6 +4712,11 @@ import { collapse, isMalformedLocationCfi } from '/foliate/epubcfi.js';
       setChromeVisible(false);
       return true;
     }
+    // M7: нижняя рамка — это hardware Back. Только на M7 (m7EinkAvailable) и пока не включён
+    // «Назад с рамки закрывает книгу»: финальный системный Back (ничего осталось не свернуть)
+    // просто игнорируется — остаёмся в книге. На не-M7 устройство Back закрывает книгу как обычно.
+    // Toolbar ← (fromToolbar) и включённый режим уходят «на главную» как раньше.
+    if (!fromToolbar && m7EinkAvailable && !S.m7BezelBackToHome) return true;
     return false;
   };
 
@@ -4974,13 +4998,17 @@ import { collapse, isMalformedLocationCfi } from '/foliate/epubcfi.js';
   let m7EinkState = { a2On: false, gray256On: false };
   function syncM7EinkGroup() {
     const group = $('rs-m7-eink-group');
-    if (!group) return;
-    group.hidden = !(isAppEinkMode() && m7EinkAvailable);
-    document.querySelectorAll('[data-set-m7-eink]').forEach((btn) => {
-      const v = btn.dataset.setM7Eink;
-      const active = v === 'a2' ? m7EinkState.a2On : v === 'gray256' ? m7EinkState.gray256On : !(m7EinkState.a2On || m7EinkState.gray256On);
-      btn.classList.toggle('is-active', active);
-    });
+    if (group) {
+      group.hidden = !(isAppEinkMode() && m7EinkAvailable);
+      document.querySelectorAll('[data-set-m7-eink]').forEach((btn) => {
+        const v = btn.dataset.setM7Eink;
+        const active = v === 'a2' ? m7EinkState.a2On : v === 'gray256' ? m7EinkState.gray256On : !(m7EinkState.a2On || m7EinkState.gray256On);
+        btn.classList.toggle('is-active', active);
+      });
+    }
+    // Нижняя рамка (интегральный Back) есть на любой M7, независимо от e-ink режима.
+    const bezel = $('rs-m7-bezel-back-group');
+    if (bezel) bezel.hidden = !m7EinkAvailable;
   }
   function bindM7EinkSeg() {
     document.querySelectorAll('[data-set-m7-eink]').forEach((btn) => {

@@ -1,5 +1,76 @@
 # Change Log — INPX Book Reader MEEBOOK M7
 
+## 2026-11-27 — 1.14.1 (merge upstream + 3 замечания по UI читалки)
+
+**Merge:** `upstream/master` (v1.14.1, 20 коммитов) в `feature/meebook-m7`.
+Конфликты были только в `public/inpx-reader/index.{en,}.html` — собранная
+генерация; решили перегенерацией `scripts/generate-reader-html.mjs`
+(версия ассетов → `95d243a44d3d`). Генератор сохранил M7-хром (Wi-Fi tile,
+автолист, E-Ink tile, font chip, line-height stepper, M7 e-ink group) и
+upstream-изменения (fontSize до 48, дефолты статус-бара) одновременно.
+`tsc --noEmit` — чисто.
+
+**П.1 — заливка иконки батареи по центру вместо слева.** `renderBattery()`
+(в `reader.js`) центрировал внутреннюю заливку: `x = 3 + (26 - w)/2`.
+Убрано — заливка растёт от левого края (`x` фиксирован `3`, ширина по
+процентам). Иконка батареи теперь «наполняется слева», как штатная.
+
+**П.2 — нижняя рамка MEEBOOK = аппаратный «Назад», закрывала книгу и уводила
+на главную; добавлено отключение в настройках (по умолчанию отключено).**
+Проверено `getevent`: нажатие на нижнюю рамку (где надпись MEEBOOK)
+генерирует `KEY_BACK` (устройство gpio-keys), а не отдельный OEM-код.
+Поток: native → Capacitor `backButton` → `FoliateReader.useBackHandler` →
+`postMessage('inpx-reader-back')` → `bootstrap.handleAppBack` →
+`__READER_HANDLE_BACK__` → (ничего осталось не свернуть) → `closeReader()` →
+главная. Как в Haoqing (там `ReaderActivity.toBack` / `moveTaskToBack`) —
+это штатное поведение «Назад». Решение: новая настройка читалки
+`m7BezelBackToHome` (по умолчанию `false`). В `__READER_HANDLE_BACK__`
+добавлен guard: **только на M7** (`m7EinkAvailable` — нативный `getM7EinkSettings.supported`,
+true лишь на rk356x/Haoqing/MEEBOOK) и пока опция не включена — финальный
+системный «Назад» (ничего не осталось свернуть) игнорируется, остаёмся в
+книге. На не-M7 устройствах `m7EinkAvailable=false` → guard не срабатывает,
+«Назад» закрывает книгу как раньше (без регрессии). Toolbar ← (fromToolbar)
+и включённый режим уходят «на главную» всегда. UI: чекбокс
+`Кнопка «Назад» на нижней рамке (MEEBOOK)` в Настройки → Управление
+(`rs-m7-bezel-back-group`), виден только на M7 (синхронизируется вместе с
+`rs-m7-eink-group` по `m7EinkAvailable`).
+
+**П.3 — «стиль иного вида» в тексте (FB2 `<code>` = emphasis).** На странице с
+абзацами вроде «У нас в гостях твой папа…» такие фрагменты в EPUB обёрнуты
+в `<code>` (FB2-конвенция «emphasis»: мысли/цитаты/чужие строки).
+Стыковая вёрстка делает `code { font-family: monospace; font-size: 70% }`,
+а ридер дополнительно форсил `pre, code, kbd, samp { font-family: mono }`
+(в `getBookCSS()`). Итого: моноширинный меньший шрифт — читается чужеродно.
+Правка в `getBookCSS()`: `code, kbd, samp { font-family: inherit !important;
+font-size: inherit !important; font-style: italic }` — теперь этот «акцент»
+берёт шрифт основного текста, тот же размер, только наклонный; настоящие
+блоки `pre` (кода) остаются моноширинными.
+
+**Изменённые файлы:** `public/inpx-reader/reader.js` (П.1, П.2 guard +
+default + bind + sync, П.3), `scripts/generate-reader-html.mjs` (П.2 чекбокс
+в HTML), `public/inpx-reader/reader-i18n-{ru,en}.json` (П.2 строки),
+`public/inpx-reader/index{,.en}.html` (пересобрано генератором).
+Плюс: `public/foliate/footnotes.js` — восстановление фикса fbc-сносок
+(d317641, 2 строки `link-footnote`), который `build:app` перетёр из
+`inpx-library-server` (`sync-foliate-assets.mjs` копирует foliate-движок
+из сервера, где фикса нет). **Следствие:** APK, собранные 2026-11-27,
+без этого фикса; в сервере фикс пока не добавлен — следующая сборка
+перетрёт его снова. Лечится либо фиксом в `inpx-library-server/public/
+foliate/footnotes.js`, либо повторным patch в sync-скрипте (решение —
+после согласования). И `package.json` (`allowScripts: esbuild`) — npm v10
+иначе блокирует postinstall esbuild при `npm ci`.
+
+**Проверка:** все 3 правки подтверждены в пакете APK (`unzip -p .../reader.js`,
+`.../index.html`): guard `m7EinkAvailable && !S.m7BezelBackToHome`, батарея
+`x='3'`, `code,kbd,samp{font-family:inherit…}`, `rs-m7-bezel-back-group`
+(оба языка). `npm run build:android` — BUILD SUCCESSFUL. Установка UI-поведений
+(батарея, рамка, наклонный шрифт) — на устройстве пользователем.
+
+**APK:** `builds/debug/inpx-book-reader-m7-v26-1.14.1-3fixes.apk`,
+SHA-256 `6f055d69bced0c34ebbe7923dbacbd84d2e0214c85ab4156637582ab4142e11f`,
+versionCode 26 / versionName 1.14.1, собран на JDK 21 (Gradle 9.7.1 требует
+JDK 21, не 17 — см. м7-build-environment).
+
 ## 2026-11-09 — R1.13.0-m7.9 (круг 2 замечаний + плитка Wi‑Fi в меню читалки)
 
 **Замечания пользователя (5) + новая задача (Wi‑Fi-плитка).**

@@ -126,6 +126,8 @@
     "app.m7EinkOff": "Default",
     "app.m7EinkA2": "A2 (R)",
     "app.m7Eink256": "256 shades",
+    "app.m7BezelBack": "Back key on the bottom bezel (MEEBOOK)",
+    "app.m7BezelBackHint": "By default the bottom bezel (the built-in Back key) does not close the book or go to Home. Turn on to make the bezel close the book and go to Home, like the system Back.",
     "app.m7EinkHint": "As in the system panel: A2 is fast animated refresh (less ghosting), 256 shows photos and gradients in 256 gray levels. Applies to this app only.",
     "app.einkVolumeHint": "E-Ink: the volume keys turn pages. Brightness — left edge, warmth — right edge.",
     "app.epub7z": "The EPUB is saved as 7z. Delete the book from the device and download it again from the server.",

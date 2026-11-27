@@ -389,6 +389,10 @@ function buildReaderHtml(lang) {
             </div>
             <div class="rs-hint">${A('app.m7EinkHint')}</div>
           </div>
+          <div class="rs-group" id="rs-m7-bezel-back-group" hidden>
+            <label class="rs-check"><span>${A('app.m7BezelBack')}</span><input type="checkbox" id="rs-m7-bezel-back" name="readerM7BezelBack"></label>
+            <div class="rs-hint">${A('app.m7BezelBackHint')}</div>
+          </div>
           <div class="rs-group" id="rs-eink-volume-hint" hidden>
             <div class="rs-hint">${A('app.einkVolumeHint')}</div>
           </div>
